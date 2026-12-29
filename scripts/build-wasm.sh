@@ -2,7 +2,11 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OUT_PATH="${1:-$ROOT_DIR/web/public/mongd.wasm}"
+RAW_OUT="${1:-$ROOT_DIR/web/public/mongd.wasm}"
+case "$RAW_OUT" in
+  /*) OUT_PATH="$RAW_OUT" ;;
+  *) OUT_PATH="$PWD/$RAW_OUT" ;;
+esac
 mkdir -p "$(dirname "$OUT_PATH")"
 
 if [ -z "${BLOOD_WASM_LD:-}" ]; then
