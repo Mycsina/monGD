@@ -1,0 +1,83 @@
+namespace mongd
+
+pub fn project_plan(p: Point3) -> Point2 {
+    Point2 { x: p.x, v: -p.y }
+}
+
+pub fn project_elevation(p: Point3) -> Point2 {
+    Point2 { x: p.x, v: p.z }
+}
+
+pub fn monge_of(p: Point3) -> MongePoint {
+    MongePoint { plan: project_plan(p), elevation: project_elevation(p) }
+}
+
+pub fn reconstruct_point(plan: Point2, elevation: Point2) -> Point3 needs { Tolerance } fails { GeomError } {
+    let p = Point3 { x: plan.x, y: -plan.v, z: elevation.v }
+    validate_finite_point(p, "projections")?
+    if !std.f64.is_finite(elevation.x) {
+        fail .NonFinite { field: "elevation.x" }
+    }
+    if std.f64.abs(plan.x - elevation.x) > Tolerance.pos_eps() {
+        fail .SingularProjection { handle: "abscissa" }
+    }
+    p
+}
+
+pub fn classify_location(p: Point3) -> Location needs { Tolerance } {
+    let epsilon = Tolerance.pos_eps()
+    let horizontal = std.f64.abs(p.z) <= epsilon
+    let frontal = std.f64.abs(p.y) <= epsilon
+    if horizontal && frontal {
+        return .OnLT
+    }
+    if horizontal {
+        return .OnHorizontal
+    }
+    if frontal {
+        return .OnFrontal
+    }
+    .Interior { quadrant: signed_quadrant(p) }
+}
+
+priv fn signed_quadrant(p: Point3) -> Quadrant {
+    if p.z > 0.0 {
+        if p.y > 0.0 { .I } else { .II }
+    } else {
+        if p.y > 0.0 { .IV } else { .III }
+    }
+}
+
+pub fn visibility_of(loc: Location, proj: Projection, mode: VisibilityMode) -> Visibility {
+    if mode == .AllSolid || proj == .Spatial {
+        return .Visible
+    }
+    match loc {
+        .Interior { quadrant } => {
+            if quadrant == .I {
+                .Visible
+            } else if mode == .FirstQuadrantOnly {
+                .Hidden
+            } else if (proj == .Plan && quadrant == .II) || (proj == .Elevation && quadrant == .IV) {
+                .Visible
+            } else {
+                .Hidden
+            }
+        },
+        .OnHorizontal | .OnFrontal | .OnLT => .Boundary
+    }
+}
+
+priv fn location_label(loc: Location) -> str {
+    match loc {
+        .Interior { quadrant } => match quadrant {
+            .I => "I",
+            .II => "II",
+            .III => "III",
+            .IV => "IV"
+        },
+        .OnHorizontal => "Π₁",
+        .OnFrontal => "Π₂",
+        .OnLT => "LT"
+    }
+}

@@ -1,0 +1,445 @@
+namespace mongd
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Point2 {
+    pub x: f64,
+    pub v: f64
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Point3 {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Vec3 {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64
+}
+
+@derive(Copy, Eq, Show)
+pub struct UnitVec3 {
+    priv x: f64,
+    priv y: f64,
+    priv z: f64
+}
+
+@derive(Copy, Eq, Show)
+pub struct Line3 {
+    pub origin: Point3,
+    pub dir: UnitVec3
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Segment3 {
+    pub a: Point3,
+    pub b: Point3
+}
+
+@derive(Copy, Eq, Show)
+pub struct Plane3 {
+    pub normal: UnitVec3,
+    pub d: f64
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct MongePoint {
+    pub plan: Point2,
+    pub elevation: Point2
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Quadrant {
+    I,
+    II,
+    III,
+    IV
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Location {
+    Interior { quadrant: Quadrant },
+    OnHorizontal,
+    OnFrontal,
+    OnLT
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Projection {
+    Plan,
+    Elevation,
+    Spatial
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Visibility {
+    Visible,
+    Hidden,
+    Boundary
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum VisibilityMode {
+    OpaquePlanes,
+    FirstQuadrantOnly,
+    AllSolid
+}
+
+@derive(Copy, Eq, Show)
+pub enum TraceKind {
+    Finite { line: Line3 },
+    Absent,
+    Coincident
+}
+
+@derive(Eq, Show)
+pub struct TracePlane {
+    pub horizontal: TraceKind,
+    pub frontal: TraceKind
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum RabattementAxis {
+    HorizontalTrace,
+    FrontalTrace
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum RabattementSide {
+    Positive,
+    Negative
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum PlaneInput {
+    Traces { t: f64, hx: f64, hy: f64, vx: f64, vz: f64 },
+    Implicit { a: f64, b: f64, c: f64, d: f64 },
+    Through { a: Point3, b: Point3, c: Point3 }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SandboxPoint {
+    pub id: str,
+    pub label: str,
+    pub pos: Point3
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SandboxLine {
+    pub id: str,
+    pub label: str,
+    pub a_id: str,
+    pub b_id: str
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SandboxPlane {
+    pub id: str,
+    pub label: str,
+    pub input: PlaneInput
+}
+
+@derive(Eq, Show, std.Json)
+pub enum SandboxOp {
+    LineTraces { line_id: str },
+    LinePlaneIntersect { line_id: str, plane_id: str },
+    PlanePlaneIntersect { alpha_id: str, beta_id: str },
+    PointPlaneDistance { point_id: str, plane_id: str },
+    SegmentTrueLength { a_id: str, b_id: str }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SandboxConstruction {
+    pub id: str,
+    pub label: str,
+    pub op: SandboxOp
+}
+
+@derive(Eq, Show, std.Json)
+pub enum ProblemSpec {
+    LineStudy { a: Point3, b: Point3 },
+    LinePlane { a: Point3, b: Point3, plane: PlaneInput },
+    PlanePlane { alpha: PlaneInput, beta: PlaneInput },
+    PointPlane { p: Point3, plane: PlaneInput },
+    TrueShape { plane: PlaneInput, vertices: Vec<Point3>, axis: RabattementAxis, side: RabattementSide },
+    SkewDistance { a: Point3, b: Point3, c: Point3, d: Point3 },
+    Sandbox { points: Vec<SandboxPoint>, lines: Vec<SandboxLine>, planes: Vec<SandboxPlane>, constructions: Vec<SandboxConstruction> }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum HandleConstraint {
+    PlanPoint,
+    ElevationPoint,
+    RecallX,
+    TraceHinge,
+    TraceHorizontalSupport,
+    TraceFrontalSupport,
+    PlaneVertexPlan,
+    PlaneVertexElevation,
+    Locked
+}
+
+@derive(Eq, Show, std.Json)
+pub struct EditHandle {
+    pub id: str,
+    pub label: str,
+    pub projection: Projection,
+    pub x: f64,
+    pub v: f64,
+    pub constraint: HandleConstraint,
+    pub param_path: str,
+    pub enabled: bool,
+    pub reason: Option<str>
+}
+
+@derive(Eq, Show, std.Json)
+pub struct HandleEdit {
+    pub handle_id: str,
+    pub x: f64,
+    pub v: f64
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum StepKind {
+    Given,
+    Project,
+    Recall,
+    Extend,
+    FindTrace,
+    AuxiliaryPlane,
+    Intersect,
+    Perpendicular,
+    Measure,
+    Rotate,
+    ClassifyVisibility,
+    Result
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ConstructionStep {
+    pub id: str,
+    pub index: u64,
+    pub kind: StepKind,
+    pub title: str,
+    pub detail: str,
+    pub depends_on: Vec<str>,
+    pub primitive_ids: Vec<str>
+}
+
+// Declaration order follows the frame attachment codes 0 through 6.
+@derive(Copy, Eq, Show, std.Json)
+pub enum VertexAttachment {
+    FixedFrontal,
+    FoldingHorizontal,
+    EmergingSpatial,
+    RabattementSpatial,
+    ProjectorFromPlan,
+    ProjectorFromElevation,
+    Fixed3D
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SceneVertex {
+    pub attachment: VertexAttachment,
+    pub fade_flags: u32,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub hx: f64,
+    pub hy: f64,
+    pub hz: f64,
+    pub dx: f64,
+    pub dy: f64,
+    pub dz: f64
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum PrimRole {
+    GroundLine,
+    RefPlane,
+    Given,
+    PlanProj,
+    ElevProj,
+    Spatial,
+    Trace,
+    Projector,
+    Recall,
+    Auxiliary,
+    Result,
+    TrueLength,
+    Rabattement,
+    Arc,
+    RightAngle
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum StrokeStyle {
+    Solid,
+    Dashed,
+    Dotted
+}
+
+@derive(Eq, Show, std.Json)
+pub enum RenderPrimitive {
+    Point {
+        id: str,
+        step_id: str,
+        role: PrimRole,
+        vertex: u64,
+        label: str,
+        radius: f64
+    },
+    Segment {
+        id: str,
+        step_id: str,
+        role: PrimRole,
+        a: u64,
+        b: u64,
+        style: StrokeStyle,
+        width: f64,
+        label: str
+    },
+    Polyline {
+        id: str,
+        step_id: str,
+        role: PrimRole,
+        vertices: Vec<u64>,
+        closed: bool,
+        style: StrokeStyle,
+        width: f64
+    },
+    Polygon {
+        id: str,
+        step_id: str,
+        role: PrimRole,
+        vertices: Vec<u64>,
+        fill_alpha: f64,
+        stroke_style: StrokeStyle,
+        label: str
+    },
+    Label {
+        id: str,
+        step_id: str,
+        role: PrimRole,
+        vertex: u64,
+        text: str,
+        dx: f64,
+        dy: f64
+    }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Measurement {
+    pub id: str,
+    pub label: str,
+    pub value: f64,
+    pub unit: str,
+    pub formatted: str,
+    pub step_id: str
+}
+
+@derive(Eq, Show, std.Json)
+pub struct RabattementInfo {
+    pub available: bool,
+    pub target_angle: f64,
+    pub hinge_origin: Point3,
+    pub hinge_dir: Point3,
+    pub axis_label: str
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SceneGeometry {
+    pub version: u32,
+    pub problem: ProblemSpec,
+    pub extent: f64,
+    pub visibility_mode: VisibilityMode,
+    pub vertices: Vec<SceneVertex>,
+    pub primitives: Vec<RenderPrimitive>,
+    pub handles: Vec<EditHandle>,
+    pub steps: Vec<ConstructionStep>,
+    pub measurements: Vec<Measurement>,
+    pub warnings: Vec<str>,
+    pub status_summary: str,
+    pub rabattement: Option<RabattementInfo>
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SolveRequest {
+    pub version: u32,
+    pub problem: ProblemSpec,
+    pub edit: Option<HandleEdit>,
+    pub extent: f64,
+    pub visibility_mode: VisibilityMode
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SolveError {
+    pub code: str,
+    pub message: str,
+    pub field: Option<str>
+}
+
+@derive(Eq, Show, std.Json)
+pub enum SolveResponse {
+    Ok { scene: SceneGeometry },
+    Err { error: SolveError }
+}
+
+@derive(Eq, Show)
+pub enum GeomError {
+    NonFinite { field: str },
+    OutOfRange { field: str },
+    CoincidentPoints { a: str, b: str },
+    ZeroNormal,
+    CollinearPoints { a: str, b: str, c: str },
+    InconsistentTraces { plane: str },
+    SingularProjection { handle: str },
+    ParallelLines,
+    ParallelPlanes,
+    ContainedLine,
+    CoincidentPlanes,
+    MissingHinge { axis: str },
+    NonCoplanarVertex { id: str },
+    NearSingular { operation: str },
+    InvalidReference { id: str },
+    DependencyCycle { id: str },
+    CapacityExceeded
+}
+
+pub fn VertexAttachment.code(attachment: VertexAttachment) -> u32 {
+    match attachment {
+        .FixedFrontal => 0,
+        .FoldingHorizontal => 1,
+        .EmergingSpatial => 2,
+        .RabattementSpatial => 3,
+        .ProjectorFromPlan => 4,
+        .ProjectorFromElevation => 5,
+        .Fixed3D => 6
+    }
+}
+
+pub fn GeomError.to_solve_error(e: GeomError) -> SolveError {
+    let (code, message, field): (str, str, Option<str>) = match e {
+        .NonFinite { field } => ("NonFinite", "$field must be finite.", Option.Some(field.clone())),
+        .OutOfRange { field } => ("OutOfRange", "$field is outside the supported range.", Option.Some(field.clone())),
+        .CoincidentPoints { a, b } => ("CoincidentPoints", "Points $a and $b coincide.", Option.Some(b.clone())),
+        .ZeroNormal => ("ZeroNormal", "The normal or direction has zero length.", .None),
+        .CollinearPoints { a, b, c } => ("CollinearPoints", "Points $a, $b and $c are collinear.", Option.Some(c.clone())),
+        .InconsistentTraces { plane } => ("InconsistentTraces", "The traces do not determine plane $plane.", Option.Some(plane.clone())),
+        .SingularProjection { handle } => ("SingularProjection", "The projections for $handle do not determine a point.", Option.Some(handle.clone())),
+        .ParallelLines => ("ParallelLines", "The lines are parallel.", .None),
+        .ParallelPlanes => ("ParallelPlanes", "The planes are parallel.", .None),
+        .ContainedLine => ("ContainedLine", "The line lies in the plane.", .None),
+        .CoincidentPlanes => ("CoincidentPlanes", "The planes coincide.", .None),
+        .MissingHinge { axis } => ("MissingHinge", "There is no finite hinge for $axis.", Option.Some(axis.clone())),
+        .NonCoplanarVertex { id } => ("NonCoplanarVertex", "Vertex $id does not lie in the plane.", Option.Some(id.clone())),
+        .NearSingular { operation } => ("NearSingular", "$operation is numerically singular.", .None),
+        .InvalidReference { id } => ("InvalidReference", "Reference $id does not exist.", Option.Some(id.clone())),
+        .DependencyCycle { id } => ("DependencyCycle", "A dependency cycle involves $id.", Option.Some(id.clone())),
+        .CapacityExceeded => ("CapacityExceeded", "The construction exceeds the scene capacity.", .None)
+    }
+    SolveError { code, message, field }
+}

@@ -1,0 +1,118 @@
+namespace mongd
+
+@derive(Copy, Eq, Show)
+pub enum LineTraceResult {
+    Point { p: Point3, t: f64 },
+    Parallel,
+    Contained
+}
+
+priv fn line_reference_trace(a: Point3, b: Point3, horizontal: bool) -> LineTraceResult needs { Tolerance } {
+    let start = if horizontal { a.z } else { a.y }
+    let end = if horizontal { b.z } else { b.y }
+    let epsilon = Tolerance.pos_eps()
+    if std.f64.abs(start) <= epsilon && std.f64.abs(end) <= epsilon {
+        return .Contained
+    }
+    let delta = end - start
+    let length = point_dist(a, b)
+    if delta == 0.0 || std.f64.abs(delta) <= length * Tolerance.ang_eps() {
+        return .Parallel
+    }
+    let t = -start / delta
+    let p = point_lerp(a, b, t)
+    if horizontal { p.z = 0.0 } else { p.y = 0.0 }
+    .Point { p, t }
+}
+
+pub fn line_horizontal_trace(a: Point3, b: Point3) -> LineTraceResult needs { Tolerance } {
+    line_reference_trace(a, b, true)
+}
+
+pub fn line_frontal_trace(a: Point3, b: Point3) -> LineTraceResult needs { Tolerance } {
+    line_reference_trace(a, b, false)
+}
+
+priv fn plane_reference_trace(plane: Plane3, normal: UnitVec3) -> TraceKind needs { Tolerance } {
+    let reference = Plane3 { normal, d: 0.0 }
+    match intersect_plane_plane(plane, reference) {
+        .Line { line } => .Finite { line },
+        .Parallel => .Absent,
+        .Coincident => .Coincident
+    }
+}
+
+pub fn plane_traces(plane: Plane3) -> TracePlane needs { Tolerance } {
+    TracePlane {
+        horizontal: plane_reference_trace(plane, UnitVec3 { x: 0.0, y: 0.0, z: 1.0 }),
+        frontal: plane_reference_trace(plane, UnitVec3 { x: 0.0, y: 1.0, z: 0.0 })
+    }
+}
+
+@derive(Eq, Show)
+pub struct VisibilitySpan {
+    pub a: Point3,
+    pub b: Point3,
+    pub plan_vis: Visibility,
+    pub elev_vis: Visibility,
+    pub quadrant_label: str
+}
+
+priv fn crossing_parameter(a: f64, b: f64) -> f64 {
+    if (a < 0.0 && b > 0.0) || (a > 0.0 && b < 0.0) {
+        let scale = std.f64.max(std.f64.abs(a), std.f64.abs(b))
+        let start = std.f64.abs(a) / scale
+        let end = std.f64.abs(b) / scale
+        return start / (start + end)
+    }
+    1.0
+}
+
+priv fn span_location(a: Point3, b: Point3, start: f64, end: f64, y_cross: f64, z_cross: f64) -> Location needs { Tolerance } {
+    let in_frontal = a.y == 0.0 && b.y == 0.0
+    let in_horizontal = a.z == 0.0 && b.z == 0.0
+    if in_frontal || in_horizontal {
+        return classify_location(point_lerp(a, b, (start + end) / 2.0))
+    }
+    // The signs of the open interval come from the endpoints and cut parameters.
+    let y = if start < y_cross && a.y != 0.0 { a.y } else { b.y }
+    let z = if start < z_cross && a.z != 0.0 { a.z } else { b.z }
+    .Interior { quadrant: signed_quadrant(Point3 { x: 0.0, y, z }) }
+}
+
+priv fn span_endpoint(a: Point3, b: Point3, t: f64, y_cross: f64, z_cross: f64) -> Point3 {
+    if t == 0.0 { return a }
+    if t == 1.0 { return b }
+    let p = point_lerp(a, b, t)
+    if t == y_cross { p.y = 0.0 }
+    if t == z_cross { p.z = 0.0 }
+    p
+}
+
+pub fn split_segment_visibility(a: Point3, b: Point3, mode: VisibilityMode) -> Vec<VisibilitySpan> needs { Tolerance } {
+    let spans: Vec<VisibilitySpan> = []
+    if a == b {
+        return spans
+    }
+    let y_cross = crossing_parameter(a.y, b.y)
+    let z_cross = crossing_parameter(a.z, b.z)
+    let cuts = [std.f64.min(y_cross, z_cross), std.f64.max(y_cross, z_cross), 1.0]
+    let start: f64 = 0.0
+    let start_point = a
+    for end in cuts {
+        if end > start {
+            let loc = span_location(a, b, start, end, y_cross, z_cross)
+            let end_point = span_endpoint(a, b, end, y_cross, z_cross)
+            spans.push(VisibilitySpan {
+                a: start_point,
+                b: end_point,
+                plan_vis: visibility_of(loc, .Plan, mode),
+                elev_vis: visibility_of(loc, .Elevation, mode),
+                quadrant_label: location_label(loc)
+            })
+            start = end
+            start_point = end_point
+        }
+    }
+    spans
+}

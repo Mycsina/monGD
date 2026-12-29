@@ -1,0 +1,430 @@
+namespace mongd
+
+priv fn close(a: f64, b: f64) -> bool {
+    std.f64.abs(a - b) <= 0.0000001
+}
+
+priv fn point_close(a: Point3, b: Point3) -> bool {
+    point_dist(a, b) <= 0.0000001
+}
+
+priv fn sample(mut t: std.Tape) -> f64 {
+    (t.pick(201).to_f64() - 100.0) / 10.0
+}
+
+priv fn sample_point(mut t: std.Tape) -> Point3 {
+    Point3 { x: sample(mut t), y: sample(mut t), z: sample(mut t) }
+}
+
+test "Monge projections reconstruct the original point" (seed: u64, mut t: std.Tape) {
+    let p = sample_point(mut t)
+    let pair = monge_of(p)
+    assert pair.plan == Point2 { x: p.x, v: -p.y }
+    assert pair.elevation == Point2 { x: p.x, v: p.z }
+    provide { Tolerance.Standard(20.0) } {
+        assert reconstruct_point(pair.plan, pair.elevation)? == p
+    }
+}
+
+test "Monge reconstruction checks abscissae and finite coordinates" {
+    let plan = Point2 { x: 1.0, v: -2.0 }
+    provide { Tolerance.Standard(10.0) } {
+        assert reconstruct_point(plan, Point2 { x: 1.000000001, v: 3.0 })? == Point3 { x: 1.0, y: 2.0, z: 3.0 }
+        let mismatched = try reconstruct_point(plan, Point2 { x: 1.01, v: 3.0 })
+        assert mismatched == .Err(GeomError.SingularProjection { handle: "abscissa" })
+        let nonfinite = try reconstruct_point(plan, Point2 { x: std.f64.NAN, v: 3.0 })
+        assert nonfinite == .Err(GeomError.NonFinite { field: "elevation.x" })
+    }
+}
+
+test "unit vectors reject zero and normalize across finite magnitudes" {
+    let zero = try normalize(Vec3 { x: 0.0, y: 0.0, z: 0.0 })
+    assert zero == .Err(GeomError.ZeroNormal)
+    let infinite = try normalize(Vec3 { x: std.f64.INFINITY, y: 0.0, z: 0.0 })
+    assert infinite == .Err(GeomError.NonFinite { field: "vector" })
+    let small = normalize(Vec3 { x: 1e-310, y: 0.0, z: 0.0 })?
+    let large = normalize(Vec3 { x: 1e308, y: 1e308, z: 0.0 })?
+    assert small.as_vec() == Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+    assert close(vec_norm(large.as_vec()), 1.0)
+    assert close(angle_between(small.as_vec(), large.as_vec())?, std.f64.PI / 4.0)
+    let (u, v) = plane_basis(large)
+    assert close(vec_dot(u.as_vec(), large.as_vec()), 0.0)
+    assert close(vec_dot(v.as_vec(), large.as_vec()), 0.0)
+    assert close(vec_dot(vec_cross(u.as_vec(), v.as_vec()), large.as_vec()), 1.0)
+}
+
+test "line traces lie on the source line and the corresponding reference planes" (seed: u64, mut t: std.Tape) {
+    let a = sample_point(mut t)
+    let b = point_add(a, Vec3 { x: sample(mut t), y: 1.0 + t.pick(100).to_f64() / 10.0, z: -2.0 })
+    provide { Tolerance.Standard(20.0) } {
+        match line_horizontal_trace(a, b) {
+            .Point { p, t: parameter } => {
+                assert p.z == 0.0
+                assert point_close(p, point_lerp(a, b, parameter))
+            },
+            _ => { assert false }
+        }
+        match line_frontal_trace(a, b) {
+            .Point { p, t: parameter } => {
+                assert p.y == 0.0
+                assert point_close(p, point_lerp(a, b, parameter))
+            },
+            _ => { assert false }
+        }
+    }
+}
+
+test "reference traces distinguish finite, parallel and contained cases" {
+    let a = Point3 { x: 1.0, y: 2.0, z: 0.0 }
+    let b = Point3 { x: 4.0, y: 2.0, z: 0.0 }
+    provide { Tolerance.Standard(8.0) } {
+        assert line_horizontal_trace(a, b) == .Contained
+        assert line_frontal_trace(a, b) == .Parallel
+        let horizontal = Plane3.from_input(.Implicit { a: 0.0, b: 0.0, c: 1.0, d: 0.0 })?
+        let raised = Plane3.from_input(.Implicit { a: 0.0, b: 0.0, c: 1.0, d: -2.0 })?
+        assert plane_traces(horizontal).horizontal == .Coincident
+        assert plane_traces(raised).horizontal == .Absent
+        match plane_traces(raised).frontal {
+            .Finite { line } => {
+                assert close(line.origin.y, 0.0)
+                assert close(line.origin.z, 2.0)
+                assert close(line.dir.as_vec().y, 0.0)
+                assert close(line.dir.as_vec().z, 0.0)
+            },
+            _ => { assert false }
+        }
+    }
+}
+
+test "implicit plane is invariant under either sign of nonzero scaling" (seed: u64, mut t: std.Tape) {
+    let a = sample(mut t)
+    let b = sample(mut t)
+    let c = 0.25 + t.pick(101).to_f64()
+    let d = sample(mut t)
+    let scale = 0.125 + t.pick(1024).to_f64() / 4.0
+    let p = sample_point(mut t)
+    provide { Tolerance.Standard(20.0) } {
+        let base = Plane3.from_input(.Implicit { a, b, c, d })?
+        for factor in [scale, -scale] {
+            let other = Plane3.from_input(.Implicit { a: a * factor, b: b * factor, c: c * factor, d: d * factor })?
+            assert vec_norm(vec_sub(base.normal.as_vec(), other.normal.as_vec())) <= 0.0000001
+            assert close(base.d, other.d)
+            assert close(plane_signed_dist(base, p), plane_signed_dist(other, p))
+        }
+    }
+}
+
+test "trace and through-point plane inputs determine the same plane" {
+    let a = Point3 { x: 1.0, y: 0.0, z: 0.0 }
+    let b = Point3 { x: 3.0, y: 4.0, z: 0.0 }
+    let c = Point3 { x: -2.0, y: 0.0, z: 5.0 }
+    provide { Tolerance.Standard(8.0) } {
+        let plane = Plane3.from_input(.Traces { t: a.x, hx: b.x, hy: b.y, vx: c.x, vz: c.z })?
+        assert plane == Plane3.from_input(.Through { a, b, c })?
+        assert close(plane_eval_y(plane, b.x, b.z)?, b.y)
+        assert close(plane_eval_z(plane, c.x, c.y)?, c.z)
+        let collinear = try Plane3.from_input(.Through { a, b, c: point_lerp(a, b, 0.5) })
+        assert collinear == .Err(GeomError.CollinearPoints { a: "a", b: "b", c: "c" })
+        let inconsistent = try Plane3.from_input(.Traces { t: 1.0, hx: 3.0, hy: 0.0, vx: -2.0, vz: 5.0 })
+        assert inconsistent == .Err(GeomError.InconsistentTraces { plane: "plane" })
+    }
+}
+
+test "implicit plane normalizes subnormal coefficients and rejects a zero normal" {
+    let tiny = std.f64.from_bits(1)
+    provide { Tolerance.Standard(8.0) } {
+        let plane = Plane3.from_input(.Implicit { a: tiny, b: -tiny, c: tiny, d: 2.0 * tiny })?
+        assert close(plane.d, 2.0 / std.f64.sqrt(3.0))
+        let zero = try Plane3.from_input(.Implicit { a: 0.0, b: 0.0, c: 0.0, d: 1.0 })
+        assert zero == .Err(GeomError.ZeroNormal)
+    }
+}
+
+test "line-plane intersection satisfies both equations" (seed: u64, mut t: std.Tape) {
+    let a = sample_point(mut t)
+    let b = point_add(a, Vec3 { x: sample(mut t), y: sample(mut t), z: 1.0 })
+    let z = sample(mut t)
+    provide { Tolerance.Standard(20.0) } {
+        let line = Line3.from_points(a, b)?
+        let plane = Plane3.from_input(.Implicit { a: 0.0, b: 0.0, c: 1.0, d: -z })?
+        match intersect_line_plane(line, plane) {
+            .Point { p, t: parameter } => {
+                assert close(plane_signed_dist(plane, p), 0.0)
+                assert point_close(p, point_add(a, vec_scale(line.dir.as_vec(), parameter)))
+            },
+            _ => { assert false }
+        }
+        let parallel = Line3.from_points(Point3 { x: 0.0, y: 0.0, z: z + 1.0 }, Point3 { x: 1.0, y: 0.0, z: z + 1.0 })?
+        let contained = Line3.from_points(Point3 { x: 0.0, y: 0.0, z }, Point3 { x: 1.0, y: 0.0, z })?
+        assert intersect_line_plane(parallel, plane) == .Parallel
+        assert intersect_line_plane(contained, plane) == .Contained
+    }
+}
+
+test "plane-plane intersection is incident and perpendicular to both normals" (seed: u64, mut t: std.Tape) {
+    provide { Tolerance.Standard(20.0) } {
+        let alpha = Plane3.from_input(.Implicit { a: 1.0, b: 0.0, c: sample(mut t), d: sample(mut t) })?
+        let beta = Plane3.from_input(.Implicit { a: 0.0, b: 1.0, c: sample(mut t), d: sample(mut t) })?
+        match intersect_plane_plane(alpha, beta) {
+            .Line { line } => {
+                assert close(vec_dot(line.dir.as_vec(), alpha.normal.as_vec()), 0.0)
+                assert close(vec_dot(line.dir.as_vec(), beta.normal.as_vec()), 0.0)
+                assert close(plane_signed_dist(alpha, line.origin), 0.0)
+                assert close(plane_signed_dist(beta, line.origin), 0.0)
+            },
+            _ => { assert false }
+        }
+        assert intersect_plane_plane(alpha, alpha) == .Coincident
+        let offset = Plane3 { normal: alpha.normal, d: alpha.d + 1.0 }
+        assert intersect_plane_plane(alpha, offset) == .Parallel
+    }
+}
+
+test "point-plane foot lies on the plane and displacement is parallel to its normal" (seed: u64, mut t: std.Tape) {
+    let p = sample_point(mut t)
+    provide { Tolerance.Standard(20.0) } {
+        let plane = Plane3.from_input(.Implicit { a: sample(mut t), b: sample(mut t), c: 1.0, d: sample(mut t) })?
+        let (foot, signed) = project_point_onto_plane(p, plane)
+        assert close(plane_signed_dist(plane, foot), 0.0)
+        assert close(vec_norm(vec_cross(point_sub(p, foot), plane.normal.as_vec())), 0.0)
+        assert close(vec_dot(point_sub(p, foot), plane.normal.as_vec()), signed)
+        assert close(point_dist(p, foot), std.f64.abs(signed))
+    }
+}
+
+test "skew lines have an incident common perpendicular" (seed: u64, mut t: std.Tape) {
+    let a = sample_point(mut t)
+    let u = Vec3 { x: 1.0, y: sample(mut t), z: sample(mut t) }
+    let v = Vec3 { x: 0.0, y: 1.0, z: sample(mut t) }
+    let n = normalize(vec_cross(u, v))?
+    let offset = 0.2 + t.pick(100).to_f64() / 10.0
+    let c = point_add(point_add(a, vec_scale(n.as_vec(), offset)), vec_add(vec_scale(u, sample(mut t)), vec_scale(v, sample(mut t))))
+    let b = point_add(a, u)
+    let d = point_add(c, v)
+    provide { Tolerance.Standard(20.0) } {
+        match closest_points_lines(a, b, c, d)? {
+            .Skew { f, g, t: along_ab, s: along_cd, distance } => {
+                let fg = point_sub(g, f)
+                assert close(vec_dot(fg, u), 0.0)
+                assert close(vec_dot(fg, v), 0.0)
+                assert point_close(f, point_lerp(a, b, along_ab))
+                assert point_close(g, point_lerp(c, d, along_cd))
+                assert close(distance, offset)
+                assert close(point_dist(f, g), distance)
+            },
+            _ => { assert false }
+        }
+    }
+}
+
+test "closest points recognize intersecting, parallel and coincident lines" {
+    let a = Point3 { x: 0.0, y: 0.0, z: 0.0 }
+    let b = Point3 { x: 2.0, y: 0.0, z: 0.0 }
+    let c = Point3 { x: 1.0, y: 1.0, z: 0.0 }
+    provide { Tolerance.Standard(8.0) } {
+        let d = Point3 { x: 1.0, y: 3.0, z: 0.0 }
+        assert closest_points_lines(a, b, c, d)? == .Intersecting {
+            p: Point3 { x: 1.0, y: 0.0, z: 0.0 }, t: 0.5, s: -0.5
+        }
+        let e = Point3 { x: 2.0, y: 1.0, z: 0.0 }
+        assert closest_points_lines(a, b, c, e)? == .Parallel {
+            distance: 1.0, foot_on_cd: Point3 { x: 0.0, y: 1.0, z: 0.0 }
+        }
+        assert closest_points_lines(a, b, b, a)? == .Coincident
+    }
+}
+
+test "Rodrigues rotation preserves the hinge and distances" (seed: u64, mut t: std.Tape) {
+    let origin = sample_point(mut t)
+    let axis = normalize(Vec3 { x: 1.0, y: sample(mut t), z: sample(mut t) })?
+    let p = sample_point(mut t)
+    let q = sample_point(mut t)
+    let angle = sample(mut t)
+    let rp = rotate_around_axis(p, origin, axis, angle)
+    let rq = rotate_around_axis(q, origin, axis, angle)
+    let hinge_point = point_add(origin, vec_scale(axis.as_vec(), 3.0))
+    assert point_close(rotate_around_axis(hinge_point, origin, axis, angle), hinge_point)
+    assert close(point_dist(p, origin), point_dist(rp, origin))
+    assert close(vec_dot(point_sub(p, origin), axis.as_vec()), vec_dot(point_sub(rp, origin), axis.as_vec()))
+    assert close(point_dist(p, q), point_dist(rp, rq))
+    assert point_close(rotate_around_axis(rp, origin, axis, -angle), p)
+}
+
+test "line and plane clipping produce the box intersection in cyclic order" {
+    let a = Point3 { x: 0.0, y: 0.0, z: 0.0 }
+    let b = Point3 { x: 2.0, y: 1.0, z: 0.0 }
+    provide { Tolerance.Standard(8.0) } {
+        let line = Line3.from_points(a, b)?
+        let clipped = clip_line_to_box(line, 1.0)
+        match clipped {
+            .Some(segment) => {
+                assert point_close(segment.a, Point3 { x: -1.0, y: -0.5, z: 0.0 })
+                assert point_close(segment.b, Point3 { x: 1.0, y: 0.5, z: 0.0 })
+            },
+            .None => { assert false }
+        }
+        let outside_line = Line3 { origin: Point3 { x: 0.0, y: 0.0, z: 2.0 }, dir: line.dir }
+        assert clip_line_to_box(outside_line, 1.0).is_none()
+        let plane = Plane3.from_input(.Implicit { a: 1.0, b: 1.0, c: 1.0, d: 0.0 })?
+        let vertices = clip_plane_to_box(plane, 1.0)
+        assert vertices.len() == 6
+        for i in 0..vertices.len() {
+            let p = vertices[i]
+            let q = vertices[(i + 1) % vertices.len()]
+            assert close(plane_signed_dist(plane, p), 0.0)
+            assert close(max_abs_component(point_sub(p, a)), 1.0)
+            assert vec_dot(vec_cross(point_sub(p, a), point_sub(q, a)), plane.normal.as_vec()) > 0.0
+        }
+        let face = Plane3.from_input(.Implicit { a: 1.0, b: 0.0, c: 0.0, d: -1.0 })?
+        assert clip_plane_to_box(face, 1.0).len() == 4
+        let outside = Plane3.from_input(.Implicit { a: 1.0, b: 1.0, c: 1.0, d: 4.0 })?
+        assert clip_plane_to_box(outside, 1.0).is_empty()
+    }
+}
+
+test "visibility spans cover all quadrants and respect all three modes" {
+    let a = Point3 { x: 0.0, y: 2.0, z: 6.0 }
+    let b = Point3 { x: 8.0, y: -6.0, z: -2.0 }
+    let c = Point3 { x: 0.0, y: 6.0, z: 2.0 }
+    let d = Point3 { x: 8.0, y: -2.0, z: -6.0 }
+    provide { Tolerance.Standard(8.0) } {
+        let modes: Vec<VisibilityMode> = [.OpaquePlanes, .FirstQuadrantOnly, .AllSolid]
+        for mode in modes {
+            let upper = split_segment_visibility(a, b, mode)
+            let lower = split_segment_visibility(c, d, mode)
+            assert upper.len() == 3
+            assert lower.len() == 3
+            assert upper[0].a == a && upper[2].b == b
+            assert upper[0].b == Point3 { x: 2.0, y: 0.0, z: 4.0 }
+            assert upper[1].b == Point3 { x: 6.0, y: -4.0, z: 0.0 }
+            assert upper[0].b == upper[1].a && upper[1].b == upper[2].a
+            let i = upper[0]
+            let ii = upper[1]
+            let iii = upper[2]
+            let iv = lower[1]
+            assert i.quadrant_label == "I" && ii.quadrant_label == "II"
+            assert iii.quadrant_label == "III" && iv.quadrant_label == "IV"
+            assert i.plan_vis == .Visible && i.elev_vis == .Visible
+            let outside: Visibility = if mode == .AllSolid { .Visible } else { .Hidden }
+            let clear: Visibility = if mode == .FirstQuadrantOnly { .Hidden } else { .Visible }
+            assert ii.plan_vis == clear && ii.elev_vis == outside
+            assert iii.plan_vis == outside && iii.elev_vis == outside
+            assert iv.plan_vis == outside && iv.elev_vis == clear
+        }
+    }
+}
+
+test "visibility splitting handles simultaneous crossings and reference boundaries" {
+    provide { Tolerance.Standard(8.0) } {
+        let a = Point3 { x: 0.0, y: 1.0, z: 1.0 }
+        let b = Point3 { x: 2.0, y: -1.0, z: -1.0 }
+        let spans = split_segment_visibility(a, b, .OpaquePlanes)
+        assert spans.len() == 2
+        let hinge = Point3 { x: 1.0, y: 0.0, z: 0.0 }
+        assert spans[0].b == hinge && spans[1].a == hinge
+        assert classify_location(hinge) == .OnLT
+        let on_horizontal = Point3 { x: 0.0, y: 2.0, z: 0.0 }
+        let on_frontal = Point3 { x: 0.0, y: 0.0, z: 2.0 }
+        assert classify_location(on_horizontal) == .OnHorizontal
+        assert classify_location(on_frontal) == .OnFrontal
+        let boundary = split_segment_visibility(hinge, on_horizontal, .OpaquePlanes)
+        assert boundary.len() == 1
+        assert boundary[0].plan_vis == .Boundary
+        assert boundary[0].elev_vis == .Boundary
+        assert split_segment_visibility(a, a, .OpaquePlanes).is_empty()
+        let tiny_a = Point3 { x: 0.0, y: 1e-12, z: 1.0 }
+        let tiny_b = Point3 { x: 1.0, y: -1e-12, z: 1.0 }
+        let tiny = split_segment_visibility(tiny_a, tiny_b, .OpaquePlanes)
+        assert tiny.len() == 2
+        assert tiny[0].quadrant_label == "I" && tiny[1].quadrant_label == "II"
+    }
+}
+
+priv fn exercise_scene() -> (u64, u64) needs { Construction, Tolerance } {
+    let p = Point3 { x: 1.0, y: 2.0, z: 3.0 }
+    let plane = Plane3 { normal: UnitVec3 { x: 0.0, y: 0.0, z: 1.0 }, d: -3.0 }
+    let vertex = Construction.push_vertex(scene_vertex(p, .Fixed3D, 0))
+    emit_monge_point("a", "given", "A", p)
+    emit_reference_geometry("given", 8.0)
+    emit_clipped_plane("plane", "given", "α", plane, 8.0, .Given)
+    emit_visibility_segment("ab", "given", p, Point3 { x: 4.0, y: -2.0, z: 3.0 }, .OpaquePlanes)
+    Construction.emit_step(move ConstructionStep {
+        id: "given", index: 0, kind: .Given, title: "Given", detail: "",
+        depends_on: [], primitive_ids: ["a.plan"]
+    })
+    Construction.emit_handle(move EditHandle {
+        id: "a.plan", label: "A′", projection: .Plan, x: p.x, v: -p.y,
+        constraint: .PlanPoint, param_path: "a", enabled: true, reason: .None
+    })
+    Construction.emit_measurement(move Measurement {
+        id: "length", label: "Length", value: 1.25, unit: "cm", formatted: format_f64_2(1.25), step_id: "given"
+    })
+    Construction.emit_warning(move "Example warning")
+    Construction.set_rabattement(move RabattementInfo {
+        available: true, target_angle: 0.5, hinge_origin: p,
+        hinge_dir: Point3 { x: 1.0, y: 0.0, z: 0.0 }, axis_label: "H"
+    })
+    Construction.set_status_summary(move "Ready")
+    (vertex, Construction.push_vertex(scene_vertex(p, .Fixed3D, 0)))
+}
+
+test "construction records indexed scene emissions and supports a discard layer" {
+    let sink = std.sync.Mutex.new(move SceneDraft.new())
+    let recorded = provide { Tolerance.Standard(8.0), Construction.Record(sink) } {
+        exercise_scene()
+    }
+    let discarded = provide { Tolerance.Standard(8.0), Construction.Discard } {
+        exercise_scene()
+    }
+    let draft = std.sync.Mutex.into_inner(move sink)
+    assert recorded == discarded
+    assert recorded.0 == 0
+    assert recorded.1 + 1 == draft.vertices.len()
+    assert draft.primitives.len() == 15
+    for primitive in draft.primitives {
+        match primitive {
+            .Point { vertex, .. } | .Label { vertex, .. } => { assert vertex < draft.vertices.len() },
+            .Segment { a, b, .. } => { assert a < draft.vertices.len() && b < draft.vertices.len() },
+            .Polygon { vertices, .. } | .Polyline { vertices, .. } => {
+                for vertex in vertices {
+                    assert vertex < draft.vertices.len()
+                }
+            }
+        }
+    }
+    assert draft.steps[0].id == "given"
+    assert draft.handles[0].id == "a.plan"
+    assert draft.measurements[0].formatted == "1.25"
+    assert draft.warnings == ["Example warning"]
+    assert draft.rabattement.is_some()
+    assert draft.status_summary == "Ready"
+    assert format_f64_2(-1.236) == "-1.24"
+    assert format_f64_2(2.0) == "2.00"
+}
+
+test "JSON solve boundary uses named payload fields" {
+    let request = SolveRequest {
+        version: MONGD_VERSION,
+        problem: .LineStudy { a: Point3 { x: 1.0, y: 2.0, z: 3.0 }, b: Point3 { x: 4.0, y: 5.0, z: 6.0 } },
+        edit: .None, extent: 8.0, visibility_mode: .OpaquePlanes
+    }
+    let encoded = std.json.encode(request)
+    assert encoded.contains("\"LineStudy\":{\"a\":")
+    assert encoded.contains("\"edit\":null")
+    assert encoded.contains("\"visibility_mode\":\"OpaquePlanes\"")
+    assert std.json.decode<SolveRequest>(encoded)? == request
+    let response: SolveResponse = .Err { error: GeomError.to_solve_error(.ZeroNormal) }
+    let error = std.json.encode(response)
+    assert error.contains("\"Err\":{\"error\":")
+    assert std.json.decode<SolveResponse>(error)? == response
+}
+
+test "frame attachment codes follow the binary ABI" {
+    let attachments: Vec<VertexAttachment> = [
+        .FixedFrontal, .FoldingHorizontal, .EmergingSpatial, .RabattementSpatial,
+        .ProjectorFromPlan, .ProjectorFromElevation, .Fixed3D
+    ]
+    for i in 0..attachments.len() {
+        assert attachments[i].code().to_u64() == i
+    }
+}

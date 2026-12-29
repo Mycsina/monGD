@@ -1,0 +1,283 @@
+namespace mongd
+
+pub fn Line3.from_points(a: Point3, b: Point3) -> Line3 needs { Tolerance } fails { GeomError } {
+    validate_finite_point(a, "a")?
+    validate_finite_point(b, "b")?
+    let v = point_sub(b, a)
+    if vec_norm(v) <= Tolerance.pos_eps() {
+        fail .CoincidentPoints { a: "a", b: "b" }
+    }
+    Line3 { origin: a, dir: normalize(v)? }
+}
+
+priv fn canonical_plane(v: Vec3, d: f64) -> Plane3 fails { GeomError } {
+    let n = normalize(v)?
+    let scale = max_abs_component(v)
+    let scaled_length = vec_norm(divide_vec(v, scale))
+    let scaled_offset = d / scale
+    // Scale up subnormal coefficients first. If that overflows, divide by the other factor first.
+    let offset = if std.f64.is_finite(scaled_offset) {
+        scaled_offset / scaled_length
+    } else {
+        (d / scaled_length) / scale
+    }
+    if !std.f64.is_finite(offset) {
+        fail .OutOfRange { field: "d" }
+    }
+    let leading = if v.x != 0.0 {
+        v.x
+    } else if v.y != 0.0 {
+        v.y
+    } else {
+        v.z
+    }
+    // Orient the first nonzero coefficient positively before rounding can erase it.
+    if leading < 0.0 {
+        Plane3 { normal: UnitVec3 { x: -n.x, y: -n.y, z: -n.z }, d: -offset }
+    } else {
+        Plane3 { normal: n, d: offset }
+    }
+}
+
+priv fn plane_through(a: Point3, b: Point3, c: Point3) -> Plane3 needs { Tolerance } fails { GeomError } {
+    validate_finite_point(a, "a")?
+    validate_finite_point(b, "b")?
+    validate_finite_point(c, "c")?
+    let ab = point_sub(b, a)
+    let ac = point_sub(c, a)
+    let epsilon = Tolerance.pos_eps()
+    if vec_norm(ab) <= epsilon || vec_norm(ac) <= epsilon || point_dist(b, c) <= epsilon {
+        fail .CollinearPoints { a: "a", b: "b", c: "c" }
+    }
+    let cross = vec_cross(normalize(ab)?.as_vec(), normalize(ac)?.as_vec())
+    if vec_norm(cross) <= Tolerance.ang_eps() {
+        fail .CollinearPoints { a: "a", b: "b", c: "c" }
+    }
+    let normal = normalize(cross)?.as_vec()
+    canonical_plane(normal, -vec_dot(normal, Vec3 { x: a.x, y: a.y, z: a.z }))?
+}
+
+pub fn Plane3.from_input(input: PlaneInput) -> Plane3 needs { Tolerance } fails { GeomError } {
+    match input {
+        .Implicit { a, b, c, d } => {
+            if !std.f64.is_finite(d) {
+                fail .NonFinite { field: "d" }
+            }
+            canonical_plane(Vec3 { x: a, y: b, z: c }, d)?
+        },
+        .Through { a, b, c } => plane_through(a, b, c)?,
+        .Traces { t, hx, hy, vx, vz } => {
+            let hinge = Point3 { x: t, y: 0.0, z: 0.0 }
+            let h = Point3 { x: hx, y: hy, z: 0.0 }
+            let v = Point3 { x: vx, y: 0.0, z: vz }
+            validate_finite_point(hinge, "t")?
+            validate_finite_point(h, "horizontal support")?
+            validate_finite_point(v, "frontal support")?
+            let epsilon = Tolerance.pos_eps()
+            // Both traces must be distinct from LT, which otherwise cannot determine the plane.
+            if std.f64.abs(hy) <= epsilon || std.f64.abs(vz) <= epsilon {
+                fail .InconsistentTraces { plane: "plane" }
+            }
+            try { plane_through(hinge, h, v)? } catch {
+                GeomError.CollinearPoints { .. } => fail .InconsistentTraces { plane: "plane" },
+                _ => ?
+            }
+        }
+    }
+}
+
+pub fn plane_signed_dist(plane: Plane3, p: Point3) -> f64 {
+    plane.normal.x * p.x + plane.normal.y * p.y + plane.normal.z * p.z + plane.d
+}
+
+pub fn plane_eval_z(plane: Plane3, x: f64, y: f64) -> f64 needs { Tolerance } fails { GeomError } {
+    if std.f64.abs(plane.normal.z) <= Tolerance.ang_eps() {
+        fail .NearSingular { operation: "plane_eval_z" }
+    }
+    -(plane.normal.x * x + plane.normal.y * y + plane.d) / plane.normal.z
+}
+
+pub fn plane_eval_y(plane: Plane3, x: f64, z: f64) -> f64 needs { Tolerance } fails { GeomError } {
+    if std.f64.abs(plane.normal.y) <= Tolerance.ang_eps() {
+        fail .NearSingular { operation: "plane_eval_y" }
+    }
+    -(plane.normal.x * x + plane.normal.z * z + plane.d) / plane.normal.y
+}
+
+@derive(Copy, Eq, Show)
+pub enum LinePlaneResult {
+    Point { p: Point3, t: f64 },
+    Parallel,
+    Contained
+}
+
+pub fn intersect_line_plane(line: Line3, plane: Plane3) -> LinePlaneResult needs { Tolerance } {
+    let v = line.dir.as_vec()
+    let denominator = vec_dot(v, plane.normal.as_vec())
+    let distance = plane_signed_dist(plane, line.origin)
+    if std.f64.abs(denominator) <= Tolerance.ang_eps() {
+        return if std.f64.abs(distance) <= Tolerance.pos_eps() { .Contained } else { .Parallel }
+    }
+    let t = -distance / denominator
+    .Point { p: point_add(line.origin, vec_scale(v, t)), t }
+}
+
+@derive(Copy, Eq, Show)
+pub enum PlanePlaneResult {
+    Line { line: Line3 },
+    Parallel,
+    Coincident
+}
+
+pub fn intersect_plane_plane(alpha: Plane3, beta: Plane3) -> PlanePlaneResult needs { Tolerance } {
+    let a = alpha.normal.as_vec()
+    let b = beta.normal.as_vec()
+    let cross = vec_cross(a, b)
+    let length = vec_norm(cross)
+    if length <= Tolerance.ang_eps() {
+        let offset = if vec_dot(a, b) < 0.0 { alpha.d + beta.d } else { alpha.d - beta.d }
+        return if std.f64.abs(offset) <= Tolerance.pos_eps() { .Coincident } else { .Parallel }
+    }
+    let dir = unit_from_scaled(cross)
+    let weighted = vec_sub(vec_scale(b, alpha.d), vec_scale(a, beta.d))
+    let origin_vector = divide_vec(vec_cross(dir.as_vec(), weighted), length)
+    let origin = Point3 { x: origin_vector.x, y: origin_vector.y, z: origin_vector.z }
+    .Line { line: Line3 { origin, dir } }
+}
+
+pub fn project_point_onto_plane(p: Point3, plane: Plane3) -> (Point3, f64) {
+    let distance = plane_signed_dist(plane, p)
+    (point_add(p, vec_scale(plane.normal.as_vec(), -distance)), distance)
+}
+
+@derive(Copy, Eq, Show)
+pub enum SkewResult {
+    Skew { f: Point3, g: Point3, t: f64, s: f64, distance: f64 },
+    Intersecting { p: Point3, t: f64, s: f64 },
+    Parallel { distance: f64, foot_on_cd: Point3 },
+    Coincident
+}
+
+pub fn closest_points_lines(a: Point3, b: Point3, c: Point3, d: Point3) -> SkewResult needs { Tolerance } fails { GeomError } {
+    let ab = point_sub(b, a)
+    let cd = point_sub(d, c)
+    let ab_length = vec_norm(ab)
+    let cd_length = vec_norm(cd)
+    let first = Line3.from_points(a, b)?
+    let second = try { Line3.from_points(c, d)? } catch {
+        GeomError.CoincidentPoints { .. } => fail .CoincidentPoints { a: "c", b: "d" },
+        _ => ?
+    }
+    let u = first.dir.as_vec()
+    let v = second.dir.as_vec()
+    let ac = point_sub(c, a)
+    let cross = vec_cross(u, v)
+    let length = vec_norm(cross)
+    let epsilon = Tolerance.pos_eps()
+    if length <= Tolerance.ang_eps() {
+        let foot = point_add(c, vec_scale(v, -vec_dot(ac, v)))
+        let distance = point_dist(a, foot)
+        return if distance <= epsilon { .Coincident } else { .Parallel { distance, foot_on_cd: foot } }
+    }
+    let normal = divide_vec(cross, length)
+    let along_ab = vec_dot(vec_cross(ac, v), normal) / length
+    let along_cd = vec_dot(vec_cross(ac, u), normal) / length
+    let t = along_ab / ab_length
+    let s = along_cd / cd_length
+    let f = point_add(a, vec_scale(u, along_ab))
+    let g = point_add(c, vec_scale(v, along_cd))
+    let distance = std.f64.abs(vec_dot(ac, normal))
+    if distance <= epsilon {
+        .Intersecting { p: f, t, s }
+    } else {
+        .Skew { f, g, t, s, distance }
+    }
+}
+
+priv fn clip_slab(origin: f64, dir: f64, extent: f64, low: f64, high: f64) -> Option<(f64, f64)> {
+    if dir == 0.0 {
+        return if std.f64.abs(origin) <= extent { .Some((low, high)) } else { .None }
+    }
+    let a = (-extent - origin) / dir
+    let b = (extent - origin) / dir
+    let start = std.f64.max(low, std.f64.min(a, b))
+    let end = std.f64.min(high, std.f64.max(a, b))
+    if start <= end { .Some((start, end)) } else { .None }
+}
+
+pub fn clip_line_to_box(line: Line3, extent: f64) -> Option<Segment3> {
+    if !std.f64.is_finite(extent) || extent <= 0.0 {
+        return .None
+    }
+    let p = line.origin
+    let v = line.dir.as_vec()
+    let (x_low, x_high) = clip_slab(p.x, v.x, extent, -std.f64.INFINITY, std.f64.INFINITY)?
+    let (y_low, y_high) = clip_slab(p.y, v.y, extent, x_low, x_high)?
+    let (low, high) = clip_slab(p.z, v.z, extent, y_low, y_high)?
+    .Some(Segment3 { a: point_add(p, vec_scale(v, low)), b: point_add(p, vec_scale(v, high)) })
+}
+
+priv fn box_corner(index: u64, extent: f64) -> Point3 {
+    Point3 {
+        x: if index & 1 == 0 { -extent } else { extent },
+        y: if index & 2 == 0 { -extent } else { extent },
+        z: if index & 4 == 0 { -extent } else { extent }
+    }
+}
+
+priv fn push_unique_point(mut vertices: Vec<Point3>, p: Point3, epsilon: f64) -> () {
+    for existing in vertices {
+        if point_dist(existing, p) <= epsilon {
+            return
+        }
+    }
+    vertices.push(p)
+}
+
+pub fn clip_plane_to_box(plane: Plane3, extent: f64) -> Vec<Point3> needs { Tolerance } {
+    let vertices: Vec<Point3> = []
+    if !std.f64.is_finite(extent) || extent <= 0.0 {
+        return vertices
+    }
+    // Limit duplicate merging relative to this box, even with a larger scene tolerance.
+    let epsilon = std.f64.min(Tolerance.pos_eps(), extent * 0.000000001)
+    for i in 0..8 {
+        let a = box_corner(i, extent)
+        let da = plane_signed_dist(plane, a)
+        if std.f64.abs(da) <= epsilon {
+            push_unique_point(mut vertices, a, epsilon)
+        }
+        for axis in 0..3 {
+            let bit: u64 = 1 << axis
+            if i & bit == 0 {
+                let b = box_corner(i | bit, extent)
+                let db = plane_signed_dist(plane, b)
+                if (da < -epsilon && db > epsilon) || (da > epsilon && db < -epsilon) {
+                    let scale = std.f64.max(std.f64.abs(da), std.f64.abs(db))
+                    let ta = da / scale
+                    let tb = db / scale
+                    push_unique_point(mut vertices, point_lerp(a, b, ta / (ta - tb)), epsilon)
+                }
+            }
+        }
+    }
+    if vertices.len() < 3 {
+        return vertices
+    }
+    let center = Point3 { x: 0.0, y: 0.0, z: 0.0 }
+    for p in vertices {
+        let weight = vertices.len().to_f64()
+        center.x += p.x / weight
+        center.y += p.y / weight
+        center.z += p.z / weight
+    }
+    let (u, v) = plane_basis(plane.normal)
+    vertices.sort_by { (a: Point3, b: Point3) -> Ordering =>
+        let va = point_sub(a, center)
+        let vb = point_sub(b, center)
+        let aa = std.f64.atan2(vec_dot(va, v.as_vec()), vec_dot(va, u.as_vec()))
+        let ab = std.f64.atan2(vec_dot(vb, v.as_vec()), vec_dot(vb, u.as_vec()))
+        if aa < ab { .Less } else if aa > ab { .Greater } else { .Equal }
+    }
+    vertices
+}

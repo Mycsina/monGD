@@ -1,0 +1,220 @@
+namespace mongd
+
+pub service Tolerance {
+    fn pos_eps() -> f64
+    fn ang_eps() -> f64
+}
+
+pub layer Tolerance.Standard(extent: f64): Tolerance {
+    fn pos_eps() -> f64 { std.f64.max(1.0, std.f64.abs(extent)) * 0.000000001 }
+    fn ang_eps() -> f64 { 0.000000001 }
+}
+
+pub struct SceneDraft {
+    pub vertices: Vec<SceneVertex>,
+    pub primitives: Vec<RenderPrimitive>,
+    pub handles: Vec<EditHandle>,
+    pub steps: Vec<ConstructionStep>,
+    pub measurements: Vec<Measurement>,
+    pub warnings: Vec<str>,
+    pub rabattement: Option<RabattementInfo>,
+    pub status_summary: str
+}
+
+pub fn SceneDraft.new() -> SceneDraft {
+    SceneDraft {
+        vertices: [],
+        primitives: [],
+        handles: [],
+        steps: [],
+        measurements: [],
+        warnings: [],
+        rabattement: .None,
+        status_summary: ""
+    }
+}
+
+pub service Construction {
+    fn push_vertex(vertex: SceneVertex) -> u64
+    fn emit_step(move step: ConstructionStep) -> ()
+    fn emit_primitive(move primitive: RenderPrimitive) -> ()
+    fn emit_handle(move handle: EditHandle) -> ()
+    fn emit_measurement(move measurement: Measurement) -> ()
+    fn emit_warning(move message: str) -> ()
+    fn set_rabattement(move info: RabattementInfo) -> ()
+    fn set_status_summary(move summary: str) -> ()
+}
+
+pub layer Construction.Record(sink: view std.sync.Mutex<SceneDraft>): Construction {
+    fn push_vertex(vertex: SceneVertex) -> u64 {
+        sink.with { mut draft =>
+            let index = draft.vertices.len()
+            draft.vertices.push(vertex.clone())
+            index
+        }
+    }
+
+    fn emit_step(move step: ConstructionStep) -> () {
+        sink.with { mut draft => draft.steps.push(move step) }
+    }
+
+    fn emit_primitive(move primitive: RenderPrimitive) -> () {
+        sink.with { mut draft => draft.primitives.push(move primitive) }
+    }
+
+    fn emit_handle(move handle: EditHandle) -> () {
+        sink.with { mut draft => draft.handles.push(move handle) }
+    }
+
+    fn emit_measurement(move measurement: Measurement) -> () {
+        sink.with { mut draft => draft.measurements.push(move measurement) }
+    }
+
+    fn emit_warning(move message: str) -> () {
+        sink.with { mut draft => draft.warnings.push(move message) }
+    }
+
+    fn set_rabattement(move info: RabattementInfo) -> () {
+        sink.with { mut draft => draft.rabattement = .Some(move info) }
+    }
+
+    fn set_status_summary(move summary: str) -> () {
+        sink.with { mut draft => draft.status_summary = move summary }
+    }
+}
+
+pub layer Construction.Discard: Construction {
+    let count: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+
+    fn push_vertex(vertex: SceneVertex) -> u64 {
+        count.with { mut next =>
+            let index = next
+            next += 1
+            index
+        }
+    }
+
+    fn emit_step(move step: ConstructionStep) -> () {}
+    fn emit_primitive(move primitive: RenderPrimitive) -> () {}
+    fn emit_handle(move handle: EditHandle) -> () {}
+    fn emit_measurement(move measurement: Measurement) -> () {}
+    fn emit_warning(move message: str) -> () {}
+    fn set_rabattement(move info: RabattementInfo) -> () {}
+    fn set_status_summary(move summary: str) -> () {}
+}
+
+priv const FADE_WITH_EMERGENCE: u32 = 1
+priv const FADE_WITH_FOLD: u32 = 2
+priv const FADE_OUT_WITH_FOLD: u32 = 4
+
+pub fn scene_vertex(p: Point3, attachment: VertexAttachment, fade_flags: u32) -> SceneVertex {
+    SceneVertex {
+        attachment, fade_flags, x: p.x, y: p.y, z: p.z,
+        hx: 0.0, hy: 0.0, hz: 0.0, dx: 0.0, dy: 0.0, dz: 0.0
+    }
+}
+
+priv fn emit_point(id: str, step_id: str, label: str, role: PrimRole, vertex: u64) -> () needs { Construction } {
+    Construction.emit_primitive(move RenderPrimitive.Point {
+        id: id.clone(), step_id: step_id.clone(), role, vertex, label: label.clone(), radius: 4.0
+    })
+}
+
+priv fn emit_segment(id: str, step_id: str, role: PrimRole, a: u64, b: u64, style: StrokeStyle, label: str) -> () needs { Construction } {
+    Construction.emit_primitive(move RenderPrimitive.Segment {
+        id: id.clone(), step_id: step_id.clone(), role, a, b, style, width: 1.5, label: label.clone()
+    })
+}
+
+pub fn emit_monge_point(id: str, step_id: str, label: str, p: Point3) -> () needs { Construction } {
+    let plan = Construction.push_vertex(scene_vertex(p, .FoldingHorizontal, 0))
+    let elevation = Construction.push_vertex(scene_vertex(p, .FixedFrontal, 0))
+    let spatial = Construction.push_vertex(scene_vertex(p, .EmergingSpatial, FADE_WITH_EMERGENCE))
+    emit_point("${id}.plan", step_id, "${label}′", .PlanProj, plan)
+    emit_point("${id}.elevation", step_id, "${label}″", .ElevProj, elevation)
+    emit_point("${id}.spatial", step_id, label, .Spatial, spatial)
+
+    let recall_plan = Construction.push_vertex(scene_vertex(p, .FoldingHorizontal, FADE_OUT_WITH_FOLD))
+    let recall_elevation = Construction.push_vertex(scene_vertex(p, .FixedFrontal, FADE_OUT_WITH_FOLD))
+    emit_segment("${id}.recall", step_id, .Recall, recall_plan, recall_elevation, .Dotted, "")
+
+    let plan_projector = Construction.push_vertex(scene_vertex(p, .ProjectorFromPlan, FADE_WITH_EMERGENCE))
+    let elevation_projector = Construction.push_vertex(scene_vertex(p, .ProjectorFromElevation, FADE_WITH_EMERGENCE))
+    emit_segment("${id}.from_plan", step_id, .Projector, plan_projector, spatial, .Dotted, "")
+    emit_segment("${id}.from_elevation", step_id, .Projector, elevation_projector, spatial, .Dotted, "")
+}
+
+priv fn visibility_style(visibility: Visibility) -> StrokeStyle {
+    if visibility == .Hidden { .Dashed } else { .Solid }
+}
+
+pub fn emit_visibility_segment(id: str, step_id: str, a: Point3, b: Point3, mode: VisibilityMode) -> () needs { Construction, Tolerance } {
+    let spans = split_segment_visibility(a, b, mode)
+    if spans.is_empty() {
+        return
+    }
+    let plan = Construction.push_vertex(scene_vertex(a, .FoldingHorizontal, 0))
+    let elevation = Construction.push_vertex(scene_vertex(a, .FixedFrontal, 0))
+    for i in 0..spans.len() {
+        let span = spans[i]
+        let next_plan = Construction.push_vertex(scene_vertex(span.b, .FoldingHorizontal, 0))
+        let next_elevation = Construction.push_vertex(scene_vertex(span.b, .FixedFrontal, 0))
+        emit_segment("${id}.plan.${i}", step_id, .PlanProj, plan, next_plan, visibility_style(span.plan_vis), "")
+        emit_segment("${id}.elevation.${i}", step_id, .ElevProj, elevation, next_elevation, visibility_style(span.elev_vis), "")
+        plan = next_plan
+        elevation = next_elevation
+    }
+    let start = Construction.push_vertex(scene_vertex(a, .EmergingSpatial, FADE_WITH_EMERGENCE))
+    let end = Construction.push_vertex(scene_vertex(b, .EmergingSpatial, FADE_WITH_EMERGENCE))
+    emit_segment("${id}.spatial", step_id, .Spatial, start, end, .Solid, "")
+}
+
+priv fn emit_sheet(id: str, step_id: str, label: str, role: PrimRole, points: [Point3], attachment: VertexAttachment, fade_flags: u32) -> () needs { Construction } {
+    let vertices: Vec<u64> = []
+    for p in points {
+        vertices.push(Construction.push_vertex(scene_vertex(p, attachment, fade_flags)))
+    }
+    Construction.emit_primitive(move RenderPrimitive.Polygon {
+        id: id.clone(), step_id: step_id.clone(), role, vertices,
+        fill_alpha: 0.15, stroke_style: .Solid, label: label.clone()
+    })
+}
+
+pub fn emit_clipped_plane(id: str, step_id: str, label: str, plane: Plane3, extent: f64, role: PrimRole) -> () needs { Construction, Tolerance } {
+    let points = clip_plane_to_box(plane, extent)
+    if points.len() >= 3 {
+        emit_sheet(id, step_id, label, role, points, .EmergingSpatial, FADE_WITH_EMERGENCE)
+    }
+}
+
+pub fn emit_reference_geometry(step_id: str, extent: f64) -> () needs { Construction } {
+    if !std.f64.is_finite(extent) || extent <= 0.0 {
+        return
+    }
+    let a = Point3 { x: -extent, y: 0.0, z: 0.0 }
+    let b = Point3 { x: extent, y: 0.0, z: 0.0 }
+    let start = Construction.push_vertex(scene_vertex(a, .FixedFrontal, 0))
+    let end = Construction.push_vertex(scene_vertex(b, .FixedFrontal, 0))
+    emit_segment("reference.lt", step_id, .GroundLine, start, end, .Solid, "LT")
+
+    let horizontal = [
+        Point3 { x: -extent, y: -extent, z: 0.0 },
+        Point3 { x: extent, y: -extent, z: 0.0 },
+        Point3 { x: extent, y: extent, z: 0.0 },
+        Point3 { x: -extent, y: extent, z: 0.0 }
+    ]
+    let frontal = [
+        Point3 { x: -extent, y: 0.0, z: -extent },
+        Point3 { x: extent, y: 0.0, z: -extent },
+        Point3 { x: extent, y: 0.0, z: extent },
+        Point3 { x: -extent, y: 0.0, z: extent }
+    ]
+    emit_sheet("reference.horizontal", step_id, "Π₁", .RefPlane, horizontal, .FoldingHorizontal, FADE_WITH_FOLD)
+    emit_sheet("reference.frontal", step_id, "Π₂", .RefPlane, frontal, .FixedFrontal, FADE_WITH_FOLD)
+}
+
+pub fn format_f64_2(x: f64) -> str {
+    let formatted = ""
+    std.text.push_f64(mut formatted, x, 2)
+    formatted
+}

@@ -1,0 +1,127 @@
+namespace mongd
+
+pub fn vec_add(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+pub fn vec_sub(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+pub fn vec_scale(a: Vec3, scale: f64) -> Vec3 {
+    Vec3 { x: a.x * scale, y: a.y * scale, z: a.z * scale }
+}
+
+pub fn vec_dot(a: Vec3, b: Vec3) -> f64 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+pub fn vec_cross(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 {
+        x: a.y * b.z - a.z * b.y,
+        y: a.z * b.x - a.x * b.z,
+        z: a.x * b.y - a.y * b.x
+    }
+}
+
+pub fn vec_norm_sq(a: Vec3) -> f64 {
+    vec_dot(a, a)
+}
+
+pub fn vec_norm(a: Vec3) -> f64 {
+    let scale = max_abs_component(a)
+    if scale == 0.0 || !std.f64.is_finite(scale) {
+        return scale
+    }
+    scale * std.f64.sqrt(vec_norm_sq(divide_vec(a, scale)))
+}
+
+priv fn max_abs_component(a: Vec3) -> f64 {
+    std.f64.maximum(std.f64.abs(a.x), std.f64.maximum(std.f64.abs(a.y), std.f64.abs(a.z)))
+}
+
+priv fn divide_vec(a: Vec3, scale: f64) -> Vec3 requires scale != 0.0 {
+    Vec3 { x: a.x / scale, y: a.y / scale, z: a.z / scale }
+}
+
+pub fn point_sub(a: Point3, b: Point3) -> Vec3 {
+    Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+pub fn point_add(p: Point3, v: Vec3) -> Point3 {
+    Point3 { x: p.x + v.x, y: p.y + v.y, z: p.z + v.z }
+}
+
+pub fn point_dist(a: Point3, b: Point3) -> f64 {
+    vec_norm(point_sub(a, b))
+}
+
+pub fn point_lerp(a: Point3, b: Point3, t: f64) -> Point3 {
+    Point3 {
+        x: std.f64.lerp(a.x, b.x, t),
+        y: std.f64.lerp(a.y, b.y, t),
+        z: std.f64.lerp(a.z, b.z, t)
+    }
+}
+
+pub fn validate_finite_point(p: Point3, field: str) -> () fails { GeomError } {
+    if !std.f64.is_finite(p.x) || !std.f64.is_finite(p.y) || !std.f64.is_finite(p.z) {
+        fail .NonFinite { field: field.clone() }
+    }
+}
+
+pub fn UnitVec3.as_vec(unit: UnitVec3) -> Vec3 {
+    Vec3 { x: unit.x, y: unit.y, z: unit.z }
+}
+
+pub fn UnitVec3.from_vec(v: Vec3) -> UnitVec3 fails { GeomError } {
+    let scale = max_abs_component(v)
+    if !std.f64.is_finite(scale) {
+        fail .NonFinite { field: "vector" }
+    }
+    if scale == 0.0 {
+        fail .ZeroNormal
+    }
+    unit_from_scaled(divide_vec(v, scale))
+}
+
+priv fn unit_from_scaled(v: Vec3) -> UnitVec3 {
+    let n = divide_vec(v, std.f64.sqrt(vec_norm_sq(v)))
+    UnitVec3 { x: n.x, y: n.y, z: n.z }
+}
+
+pub fn normalize(v: Vec3) -> UnitVec3 fails { GeomError } {
+    UnitVec3.from_vec(v)?
+}
+
+pub fn rotate_around_axis(p: Point3, origin: Point3, axis: UnitVec3, angle: f64) -> Point3 {
+    let v = point_sub(p, origin)
+    let k = axis.as_vec()
+    let (sin, cos) = std.f64.sin_cos(angle)
+    let parallel = vec_scale(k, vec_dot(k, v))
+    let perpendicular = vec_sub(v, parallel)
+    point_add(origin, vec_add(parallel, vec_add(vec_scale(perpendicular, cos), vec_scale(vec_cross(k, v), sin))))
+}
+
+pub fn angle_between(a: Vec3, b: Vec3) -> f64 fails { GeomError } {
+    let u = normalize(a)?.as_vec()
+    let v = normalize(b)?.as_vec()
+    std.f64.atan2(vec_norm(vec_cross(u, v)), vec_dot(u, v))
+}
+
+pub fn plane_basis(normal: UnitVec3) -> (UnitVec3, UnitVec3) {
+    let n = normal.as_vec()
+    let x = std.f64.abs(n.x)
+    let y = std.f64.abs(n.y)
+    let z = std.f64.abs(n.z)
+    let reference = if x <= y && x <= z {
+        Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+    } else if y <= z {
+        Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    } else {
+        Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+    }
+    let u = unit_from_scaled(vec_cross(reference, n))
+    let v = unit_from_scaled(vec_cross(n, u.as_vec()))
+    (u, v)
+}
