@@ -1,0 +1,60 @@
+namespace mongd
+
+pub struct CameraParams {
+    pub yaw: f64,
+    pub pitch: f64,
+    pub perspective: f64,
+    pub focal_distance: f64,
+    pub target_x: f64,
+    pub target_y: f64,
+    pub target_z: f64,
+    pub scale: f64,
+    pub viewport_cx: f64,
+    pub viewport_cy: f64,
+    pub near_plane: f64,
+}
+
+pub struct CameraBasis {
+    pub right: FVec3,
+    pub up: FVec3,
+    pub view_to_cam: FVec3,
+}
+
+@derive(Copy)
+pub struct ProjectedVertex {
+    pub screen_x: f64,
+    pub screen_y: f64,
+    pub depth: f64,
+    pub visible: bool,
+}
+
+pub fn camera_basis(yaw: f64, pitch: f64) -> CameraBasis {
+    let (sin_yaw, cos_yaw) = std.f64.sin_cos(yaw)
+    let (sin_pitch, cos_pitch) = std.f64.sin_cos(pitch)
+    CameraBasis {
+        right: FVec3 { x: cos_yaw, y: -sin_yaw, z: 0.0 },
+        up: FVec3 { x: -sin_yaw * sin_pitch, y: -cos_yaw * sin_pitch, z: cos_pitch },
+        view_to_cam: FVec3 { x: sin_yaw * cos_pitch, y: cos_yaw * cos_pitch, z: sin_pitch },
+    }
+}
+
+priv fn camera_dot(a: FVec3, b: FVec3) -> f64 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+pub fn project_vertex(p: FVec3, camera: CameraParams, basis: CameraBasis) -> ProjectedVertex {
+    let rel = FVec3 { x: p.x - camera.target_x, y: p.y - camera.target_y, z: p.z - camera.target_z }
+    let depth = camera_dot(rel, basis.view_to_cam)
+    let q = clamp_unit(camera.perspective)
+    let denom = camera.focal_distance - q * depth
+    if denom <= camera.near_plane {
+        return ProjectedVertex { screen_x: 0.0, screen_y: 0.0, depth, visible: false }
+    }
+    let pixels_per_unit = camera.scale * (camera.focal_distance / denom)
+    ProjectedVertex {
+        screen_x: camera.viewport_cx + pixels_per_unit * camera_dot(rel, basis.right),
+        screen_y: camera.viewport_cy - pixels_per_unit * camera_dot(rel, basis.up),
+        depth,
+        visible: true,
+    }
+}

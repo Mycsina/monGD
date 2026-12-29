@@ -1,0 +1,213 @@
+namespace mongd
+
+priv fn sample_coordinate(mut t: std.Tape) -> f64 {
+    (t.pick(2049).to_f64() - 1024.0) / 16.0
+}
+
+priv fn sample_fold_angle(mut t: std.Tape) -> f64 {
+    std.f64.HALF_PI * (t.pick(1025).to_f64() / 1024.0)
+}
+
+priv fn squared_distance(a: FVec3, b: FVec3) -> f64 {
+    let x = a.x - b.x
+    let y = a.y - b.y
+    let z = a.z - b.z
+    x * x + y * y + z * z
+}
+
+test "horizontal fold has exact endpoints and fixed ground line" (seed: u64, mut t: std.Tape) {
+    let x = sample_coordinate(mut t)
+    let y = sample_coordinate(mut t)
+    let flat = fold_horizontal(x, y, 0.0)
+    assert flat.x == x && flat.y == 0.0 && flat.z == -y
+    let open = fold_horizontal(x, y, std.f64.HALF_PI)
+    assert open.x == x && open.y == y && open.z == 0.0
+    let ground = fold_horizontal(x, 0.0, sample_fold_angle(mut t))
+    assert ground.x == x && ground.y == 0.0 && ground.z == 0.0
+}
+
+test "horizontal fold preserves pairwise distances" (seed: u64, mut t: std.Tape) {
+    let a = FVec3 { x: sample_coordinate(mut t), y: sample_coordinate(mut t), z: 0.0 }
+    let b = FVec3 { x: sample_coordinate(mut t), y: sample_coordinate(mut t), z: 0.0 }
+    let angle = sample_fold_angle(mut t)
+    let folded_a = fold_horizontal(a.x, a.y, angle)
+    let folded_b = fold_horizontal(b.x, b.y, angle)
+    assert std.f64.abs(squared_distance(folded_a, folded_b) - squared_distance(a, b)) < 0.000000001
+}
+
+test "Rodrigues rotation preserves distances from hinge and between points" (seed: u64, mut t: std.Tape) {
+    let a = FVec3 { x: sample_coordinate(mut t), y: sample_coordinate(mut t), z: sample_coordinate(mut t) }
+    let b = FVec3 { x: sample_coordinate(mut t), y: sample_coordinate(mut t), z: sample_coordinate(mut t) }
+    let origin = FVec3 { x: sample_coordinate(mut t), y: sample_coordinate(mut t), z: sample_coordinate(mut t) }
+    let axis = FVec3 { x: 2.0, y: -3.0, z: 6.0 }
+    let angle = sample_coordinate(mut t) / 16.0
+    let rotated_a = rodrigues_rotate(a, origin, axis, angle)
+    let rotated_b = rodrigues_rotate(b, origin, axis, angle)
+    let hinge_point = FVec3 { x: origin.x + axis.x, y: origin.y + axis.y, z: origin.z + axis.z }
+    let rotated_hinge = rodrigues_rotate(hinge_point, origin, axis, angle)
+    assert squared_distance(rotated_hinge, hinge_point) < 0.000000000000000001
+    assert std.f64.abs(squared_distance(rotated_a, hinge_point) - squared_distance(a, hinge_point)) < 0.000000001
+    assert std.f64.abs(squared_distance(rotated_a, rotated_b) - squared_distance(a, b)) < 0.000000001
+
+    let tiny_axis = FVec3 { x: 0.0000000000001, y: 0.0, z: 0.0 }
+    let unchanged = rodrigues_rotate(a, origin, tiny_axis, angle)
+    assert unchanged.x == a.x && unchanged.y == a.y && unchanged.z == a.z
+}
+
+test "rabattement rotates before emergence and fade flags combine" {
+    let flat = transform_attached_vertex(3, 2.0, 0.0, 3.0, 1.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0)
+    assert flat.x == 2.0 && flat.y == 0.0 && flat.z == 0.0
+    let opened = transform_attached_vertex(
+        3, 2.0, 0.0, 3.0, 1.0, 0.0, 0.0, 0.0, 0.0, 2.0, std.f64.HALF_PI, 1.0, std.f64.HALF_PI,
+    )
+    assert std.f64.abs(opened.x - 1.0) < 0.000000000001
+    assert std.f64.abs(opened.y - 1.0) < 0.000000000001
+    assert std.f64.abs(opened.z - 3.0) < 0.000000000001
+    let opacity = compute_vertex_opacity(15, std.f64.HALF_PI * 0.5, 0.25, -0.06)
+    assert std.f64.abs(opacity - 0.25 * 0.5 * 0.725 * 0.5) < 0.000000000001
+}
+
+test "positive camera yaw and pitch preserve the Monge orientation" {
+    let basis = camera_basis(0.5, 0.4)
+    assert basis.right.x > 0.0 && basis.right.y < 0.0
+    assert basis.up.y < 0.0 && basis.up.z > 0.0
+    assert basis.view_to_cam.x > 0.0 && basis.view_to_cam.y > 0.0 && basis.view_to_cam.z > 0.0
+    let zero = FVec3 { x: 0.0, y: 0.0, z: 0.0 }
+    assert std.f64.abs(squared_distance(basis.right, zero) - 1.0) < 0.000000000001
+    assert std.f64.abs(squared_distance(basis.up, zero) - 1.0) < 0.000000000001
+    assert std.f64.abs(squared_distance(basis.view_to_cam, zero) - 1.0) < 0.000000000001
+    assert std.f64.abs(squared_distance(basis.right, basis.up) - 2.0) < 0.000000000001
+    assert std.f64.abs(squared_distance(basis.right, basis.view_to_cam) - 2.0) < 0.000000000001
+    assert std.f64.abs(squared_distance(basis.up, basis.view_to_cam) - 2.0) < 0.000000000001
+}
+
+priv fn test_frame_input(count: u32) -> Vec<u8> {
+    let input = Vec.filled<u8>(128 + count.to_u64() * 80, 0)
+    std.bytes.store_u32_le_slice(mut input, 0, 1)
+    std.bytes.store_u32_le_slice(mut input, 4, count)
+    frame_store_f64(mut input, 64, 16.0)
+    frame_store_f64(mut input, 96, 4.0)
+    frame_store_f64(mut input, 104, 100.0)
+    frame_store_f64(mut input, 112, 200.0)
+    frame_store_f64(mut input, 120, 0.25)
+    input
+}
+
+priv fn test_write_vertex(mut input: [u8], index: u64, attachment: u32, p: FVec3) {
+    let offset = 128 + index * 80
+    std.bytes.store_u32_le_slice(mut input, offset, attachment)
+    frame_store_f64(mut input, offset + 8, p.x)
+    frame_store_f64(mut input, offset + 16, p.y)
+    frame_store_f64(mut input, offset + 24, p.z)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn eval_frame_without_allocations(input: [u8], mut out: [u8]) -> i32 {
+    eval_frame(input, mut out)
+}
+
+test "flat camera gives exact epure coordinates with zero frame allocations" (seed: u64, mut t: std.Tape) {
+    let p = FVec3 { x: sample_coordinate(mut t), y: sample_coordinate(mut t), z: sample_coordinate(mut t) }
+    let input = test_frame_input(3)
+    let out = Vec.filled<u8>(96, 0)
+    test_write_vertex(mut input, 0, 1, p)
+    test_write_vertex(mut input, 1, 0, p)
+    test_write_vertex(mut input, 2, 2, p)
+    assert eval_frame_without_allocations(input, mut out) == 96
+    assert frame_load_f64(out, 0) == 100.0 + 4.0 * p.x
+    assert frame_load_f64(out, 8) == 200.0 + 4.0 * p.y
+    assert frame_load_f64(out, 16) == 0.0
+    assert frame_load_f64(out, 24) == 1.0
+    assert frame_load_f64(out, 32) == 100.0 + 4.0 * p.x
+    assert frame_load_f64(out, 40) == 200.0 - 4.0 * p.z
+    assert frame_load_f64(out, 64) == 100.0 + 4.0 * p.x
+    assert frame_load_f64(out, 72) == 200.0 + 4.0 * p.y
+}
+
+priv fn test_scrub_frame(mut input: [u8], mut out: [u8], progress: f64) -> i32 {
+    frame_store_f64(mut input, 16, progress * std.f64.HALF_PI)
+    frame_store_f64(mut input, 24, progress)
+    frame_store_f64(mut input, 32, -progress * 0.8)
+    frame_store_f64(mut input, 40, progress * 0.5)
+    frame_store_f64(mut input, 48, progress * 0.4)
+    eval_frame_without_allocations(input, mut out)
+}
+
+test "forward and reverse scrubbing produce identical bytes at the same progress" (seed: u64, mut t: std.Tape) {
+    let input = test_frame_input(1)
+    let p = FVec3 { x: sample_coordinate(mut t), y: sample_coordinate(mut t), z: sample_coordinate(mut t) }
+    test_write_vertex(mut input, 0, 3, p)
+    std.bytes.store_u32_le_slice(mut input, 132, 15)
+    frame_store_f64(mut input, 160, 1.0)
+    frame_store_f64(mut input, 184, 2.0)
+    let progress = t.pick(1025).to_f64() / 1024.0
+
+    let forward = Vec.filled<u8>(32, 0)
+    let reverse = Vec.filled<u8>(32, 0)
+    assert test_scrub_frame(mut input, mut forward, 0.0) == 32
+    assert test_scrub_frame(mut input, mut forward, progress) == 32
+    assert test_scrub_frame(mut input, mut reverse, 1.0) == 32
+    assert test_scrub_frame(mut input, mut reverse, progress) == 32
+    for i in 0u64..32 {
+        assert forward[i] == reverse[i]
+    }
+}
+
+test "frame rejects malformed headers and reports exact buffer requirements" {
+    let input = test_frame_input(2)
+    let out = Vec.filled<u8>(63, 165)
+    assert eval_frame(input[0..127], mut out) == 0
+    assert eval_frame(input[0..287], mut out) == 0
+    assert eval_frame(input, mut out) == -64
+    for i in 0u64..63 {
+        assert out[i] == 165
+    }
+    std.bytes.store_u32_le_slice(mut input, 0, 2)
+    assert eval_frame(input, mut out) == 0
+    std.bytes.store_u32_le_slice(mut input, 0, 1)
+    std.bytes.store_u32_le_slice(mut input, 12, 1)
+    assert eval_frame(input, mut out) == 0
+    std.bytes.store_u32_le_slice(mut input, 12, 0)
+    std.bytes.store_u32_le_slice(mut input, 4, 16385)
+    assert eval_frame(input, mut out) == 0
+    std.bytes.store_u32_le_slice(mut input, 4, 0)
+    assert eval_frame(input[0..128], mut out) == 0
+    std.bytes.store_u32_le_slice(mut input, 4, 2)
+    for slot in 2u64..16 {
+        let offset = slot * 8
+        let valid = frame_load_f64(input, offset)
+        frame_store_f64(mut input, offset, std.f64.from_bits(0x7FF8000000000000))
+        assert eval_frame(input, mut out) == 0
+        frame_store_f64(mut input, offset, valid)
+    }
+    frame_store_f64(mut input, 64, 0.0)
+    assert eval_frame(input, mut out) == 0
+    frame_store_f64(mut input, 64, 16.0)
+    frame_store_f64(mut input, 96, -4.0)
+    assert eval_frame(input, mut out) == 0
+    frame_store_f64(mut input, 96, 4.0)
+    frame_store_f64(mut input, 120, 0.0)
+    assert eval_frame(input, mut out) == 0
+}
+
+test "perspective flag controls projection and near-plane clipping" {
+    let input = test_frame_input(2)
+    let out = Vec.filled<u8>(65, 165)
+    frame_store_f64(mut input, 56, 1.0)
+    test_write_vertex(mut input, 0, 6, FVec3 { x: 1.0, y: 15.75, z: 2.0 })
+    test_write_vertex(mut input, 1, 6, FVec3 { x: 1.0, y: 8.0, z: 2.0 })
+    assert eval_frame(input, mut out) == 64
+    assert frame_load_f64(out, 0) == 104.0
+    assert frame_load_f64(out, 24) == 1.0
+
+    std.bytes.store_u32_le_slice(mut input, 8, 1)
+    assert eval_frame_without_allocations(input, mut out) == 64
+    assert frame_load_f64(out, 16) == 15.75
+    assert frame_load_f64(out, 24) == 0.0
+    assert frame_load_f64(out, 32) == 108.0
+    assert std.bytes.load_u64_le(out, 32) == 0x405B000000000000
+    assert frame_load_f64(out, 40) == 184.0
+    assert frame_load_f64(out, 48) == 8.0
+    assert frame_load_f64(out, 56) == 1.0
+    assert out[64] == 165
+}

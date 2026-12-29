@@ -1,0 +1,92 @@
+namespace mongd
+
+priv const FRAME_HEADER_BYTES: u64 = 128
+priv const FRAME_INPUT_VERTEX_BYTES: u64 = 80
+priv const FRAME_OUTPUT_VERTEX_BYTES: u64 = 32
+priv const FRAME_MAX_VERTICES: u64 = 16384
+
+priv fn frame_load_f64(input: [u8], offset: u64) -> f64 {
+    std.f64.from_bits(std.bytes.load_u64_le(input, offset))
+}
+
+priv fn frame_store_f64(mut out: [u8], offset: u64, value: f64) {
+    let bits = std.f64.to_bits(value)
+    std.bytes.store_u32_le_slice(mut out, offset, (bits & 0xFFFFFFFF).to_u32())
+    std.bytes.store_u32_le_slice(mut out, offset + 4, (bits >> 32).to_u32())
+}
+
+// Returns bytes written, negative required capacity, or zero for malformed or empty frames.
+pub fn eval_frame(input: [u8], mut out: [u8]) -> i32 {
+    if input.len() < FRAME_HEADER_BYTES || std.bytes.load_u32_le(input, 0) != 1 {
+        return 0
+    }
+    let count = std.bytes.load_u32_le(input, 4).to_u64()
+    if count > FRAME_MAX_VERTICES || input.len() < FRAME_HEADER_BYTES + count * FRAME_INPUT_VERTEX_BYTES {
+        return 0
+    }
+    if std.bytes.load_u32_le(input, 12) != 0 {
+        return 0
+    }
+    for offset in 2u64..16 {
+        if !std.f64.is_finite(frame_load_f64(input, offset * 8)) {
+            return 0
+        }
+    }
+
+    let fold_angle = frame_load_f64(input, 16)
+    let emergence = frame_load_f64(input, 24)
+    let rab_angle = frame_load_f64(input, 32)
+    let flags = std.bytes.load_u32_le(input, 8)
+    let camera = CameraParams {
+        yaw: frame_load_f64(input, 40),
+        pitch: frame_load_f64(input, 48),
+        perspective: if (flags & 1) != 0 { frame_load_f64(input, 56) } else { 0.0 },
+        focal_distance: frame_load_f64(input, 64),
+        target_x: frame_load_f64(input, 72),
+        target_y: frame_load_f64(input, 80),
+        target_z: frame_load_f64(input, 88),
+        scale: frame_load_f64(input, 96),
+        viewport_cx: frame_load_f64(input, 104),
+        viewport_cy: frame_load_f64(input, 112),
+        near_plane: frame_load_f64(input, 120),
+    }
+    if camera.focal_distance <= 0.0 || camera.scale <= 0.0 || camera.near_plane <= 0.0 {
+        return 0
+    }
+    let needed = count * FRAME_OUTPUT_VERTEX_BYTES
+    if out.len() < needed {
+        return -needed.to_i32()
+    }
+
+    let basis = camera_basis(camera.yaw, camera.pitch)
+    for i in 0u64..count {
+        let start = FRAME_HEADER_BYTES + i * FRAME_INPUT_VERTEX_BYTES
+        let attachment = std.bytes.load_u32_le(input, start)
+        let fade_flags = std.bytes.load_u32_le(input, start + 4)
+        let p = transform_attached_vertex(
+            attachment,
+            frame_load_f64(input, start + 8),
+            frame_load_f64(input, start + 16),
+            frame_load_f64(input, start + 24),
+            frame_load_f64(input, start + 32),
+            frame_load_f64(input, start + 40),
+            frame_load_f64(input, start + 48),
+            frame_load_f64(input, start + 56),
+            frame_load_f64(input, start + 64),
+            frame_load_f64(input, start + 72),
+            fold_angle, emergence, rab_angle,
+        )
+        let vertex = project_vertex(p, camera, basis)
+        let opacity = if vertex.visible {
+            compute_vertex_opacity(fade_flags, fold_angle, emergence, rab_angle)
+        } else {
+            0.0
+        }
+        let dest = i * FRAME_OUTPUT_VERTEX_BYTES
+        frame_store_f64(mut out, dest, vertex.screen_x)
+        frame_store_f64(mut out, dest + 8, vertex.screen_y)
+        frame_store_f64(mut out, dest + 16, vertex.depth)
+        frame_store_f64(mut out, dest + 24, opacity)
+    }
+    needed.to_i32()
+}

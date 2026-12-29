@@ -1,0 +1,115 @@
+namespace mongd
+
+@derive(Copy)
+pub struct FVec3 {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+}
+
+pub type FoldAngle = f64 where self >= 0.0 && self <= 1.5707963267948967
+
+priv fn clamp_unit(value: f64) -> f64 {
+    std.f64.min(std.f64.max(value, 0.0), 1.0)
+}
+
+pub fn fold_horizontal(x: f64, y: f64, theta: f64) -> FVec3 {
+    let angle = std.f64.min(std.f64.max(theta, 0.0), std.f64.HALF_PI)
+    if y == 0.0 {
+        return FVec3 { x, y: 0.0, z: 0.0 }
+    }
+    if angle == 0.0 {
+        return FVec3 { x, y: 0.0, z: -y }
+    }
+    if angle == std.f64.HALF_PI {
+        return FVec3 { x, y, z: 0.0 }
+    }
+    let (sine, cosine) = std.f64.sin_cos(angle)
+    FVec3 { x, y: y * sine, z: -y * cosine }
+}
+
+pub fn fold_frontal(x: f64, z: f64) -> FVec3 {
+    FVec3 { x, y: 0.0, z }
+}
+
+pub fn emerge_spatial(x: f64, y: f64, z: f64, theta: f64, emergence: f64) -> FVec3 {
+    let weight = clamp_unit(emergence)
+    if weight == 1.0 {
+        return FVec3 { x, y, z }
+    }
+    let folded = fold_horizontal(x, y, theta)
+    if weight == 0.0 {
+        return folded
+    }
+    let remaining = 1.0 - weight
+    FVec3 { x, y: remaining * folded.y + weight * y, z: remaining * folded.z + weight * z }
+}
+
+pub fn rodrigues_rotate(p: FVec3, origin: FVec3, axis: FVec3, angle: f64) -> FVec3 {
+    // Scale before squaring so even a very large finite direction can be normalized.
+    let largest = std.f64.max(std.f64.abs(axis.x), std.f64.max(std.f64.abs(axis.y), std.f64.abs(axis.z)))
+    if angle == 0.0 || largest == 0.0 || !std.f64.is_finite(largest) {
+        return p
+    }
+    let sx = axis.x / largest
+    let sy = axis.y / largest
+    let sz = axis.z / largest
+    let length = std.f64.sqrt(sx * sx + sy * sy + sz * sz)
+    if largest < 0.000000000001 / length {
+        return p
+    }
+    let ux = sx / length
+    let uy = sy / length
+    let uz = sz / length
+
+    let x = p.x - origin.x
+    let y = p.y - origin.y
+    let z = p.z - origin.z
+    let (sine, cosine) = std.f64.sin_cos(angle)
+    let along = (ux * x + uy * y + uz * z) * (1.0 - cosine)
+    FVec3 {
+        x: origin.x + (x * cosine + (uy * z - uz * y) * sine + ux * along),
+        y: origin.y + (y * cosine + (uz * x - ux * z) * sine + uy * along),
+        z: origin.z + (z * cosine + (ux * y - uy * x) * sine + uz * along),
+    }
+}
+
+pub fn transform_attached_vertex(
+    attachment: u32, x: f64, y: f64, z: f64,
+    hx: f64, hy: f64, hz: f64, dx: f64, dy: f64, dz: f64,
+    fold_angle: f64, emergence: f64, rab_angle: f64,
+) -> FVec3 {
+    match attachment {
+        0 => fold_frontal(x, z),
+        1 => fold_horizontal(x, y, fold_angle),
+        2 => emerge_spatial(x, y, z, fold_angle, emergence),
+        3 => {
+            let p = FVec3 { x, y, z }
+            let origin = FVec3 { x: hx, y: hy, z: hz }
+            let axis = FVec3 { x: dx, y: dy, z: dz }
+            let rotated = rodrigues_rotate(p, origin, axis, rab_angle)
+            emerge_spatial(rotated.x, rotated.y, rotated.z, fold_angle, emergence)
+        },
+        4 => fold_horizontal(x, y, fold_angle),
+        5 => fold_frontal(x, z),
+        _ => FVec3 { x, y, z },
+    }
+}
+
+pub fn compute_vertex_opacity(fade_flags: u32, fold_angle: f64, emergence: f64, rab_angle: f64) -> f64 {
+    let opacity = 1.0
+    let fold_norm = clamp_unit(fold_angle / std.f64.HALF_PI)
+    if (fade_flags & 1) != 0 {
+        opacity = opacity * clamp_unit(emergence)
+    }
+    if (fade_flags & 2) != 0 {
+        opacity = opacity * fold_norm
+    }
+    if (fade_flags & 4) != 0 {
+        opacity = opacity * (1.0 - 0.55 * fold_norm)
+    }
+    if (fade_flags & 8) != 0 {
+        opacity = opacity * clamp_unit(std.f64.abs(rab_angle) / 0.12)
+    }
+    opacity
+}
