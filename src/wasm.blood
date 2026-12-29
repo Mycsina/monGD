@@ -1,0 +1,104 @@
+namespace mongd
+
+priv fn solve_problem(problem: ProblemSpec, extent: f64, mode: VisibilityMode) -> () needs { Tolerance, Construction } fails { GeomError } {
+    match problem {
+        .LineStudy { a, b } => solve_line_study(a, b, extent, mode)?,
+        .LinePlane { a, b, plane } => solve_line_plane(a, b, plane, extent, mode)?,
+        .PlanePlane { alpha, beta } => solve_plane_plane(alpha, beta, extent, mode)?,
+        .PointPlane { p, plane } => solve_point_plane(p, plane, extent, mode)?,
+        .SkewDistance { a, b, c, d } => solve_skew_distance(a, b, c, d, extent, mode)?,
+        .TrueShape { plane, vertices, axis, side } => solve_true_shape(plane, vertices, axis, side, extent, mode)?,
+        .Sandbox { points, lines, planes, constructions } => solve_sandbox(points, lines, planes, constructions, extent, mode)?
+    }
+}
+
+priv fn index_scene_steps(mut draft: SceneDraft) -> () fails { GeomError } {
+    let indices = Map.new<str, u64>()
+    for i in 0..draft.steps.len() {
+        let step = draft.steps[i]
+        indices.insert(move step.id.clone(), i)
+        if i > 0 {
+            let previous = draft.steps[i - 1].id.clone()
+            draft.steps[i].depends_on.push(move previous)
+        }
+    }
+    for primitive in draft.primitives {
+        let (id, step_id) = match primitive {
+            .Point { id, step_id, .. } | .Segment { id, step_id, .. } | .Polyline { id, step_id, .. } |
+            .Polygon { id, step_id, .. } | .Label { id, step_id, .. } => (id.clone(), step_id.clone())
+        }
+        let .Some(index) = indices.lookup(step_id) else { fail .InvalidReference { id: move step_id } }
+        draft.steps[index].primitive_ids.push(move id)
+    }
+}
+
+priv fn check_scene(draft: SceneDraft) -> () fails { GeomError } {
+    if draft.vertices.len() > 16384 { fail .CapacityExceeded }
+    for vertex in draft.vertices {
+        validate_finite_point(Point3 { x: vertex.x, y: vertex.y, z: vertex.z }, "scene vertex")?
+        validate_finite_point(Point3 { x: vertex.hx, y: vertex.hy, z: vertex.hz }, "hinge vertex")?
+    }
+    for measurement in draft.measurements {
+        if !std.f64.is_finite(measurement.value) {
+            fail .OutOfRange { field: measurement.id.clone() }
+        }
+    }
+}
+
+priv fn solve_scene(req: SolveRequest) -> SceneGeometry fails { GeomError } {
+    if req.version != MONGD_VERSION { fail .OutOfRange { field: "version" } }
+    if !std.f64.is_finite(req.extent) { fail .NonFinite { field: "extent" } }
+    if req.extent < 1.0 || req.extent > 100.0 { fail .OutOfRange { field: "extent" } }
+    let extent = req.extent
+    let mode = req.visibility_mode
+    let sink = std.sync.Mutex.new(move SceneDraft.new())
+    let solved = try {
+        provide { Tolerance.Standard(extent), Construction.Record(sink) } {
+            let canonical = if req.edit is .Some(edit) { apply_handle_edit(req.problem, edit)? } else { req.problem.clone() }
+            scene_step("step_ref", 0, .Given, "Reference planes", "Π₁ and Π₂ open around the fixed ground line LT.")
+            emit_reference_geometry("step_ref", extent)
+            solve_problem(canonical, extent, mode)?
+            canonical
+        }
+    }
+    let draft = std.sync.Mutex.into_inner(move sink)
+    let problem = solved?
+    check_scene(draft)?
+    index_scene_steps(mut draft)?
+    SceneGeometry {
+        version: MONGD_VERSION, problem, extent, visibility_mode: mode,
+        vertices: draft.vertices, primitives: draft.primitives, handles: draft.handles,
+        steps: draft.steps, measurements: draft.measurements, warnings: draft.warnings,
+        rabattement: draft.rabattement, status_summary: draft.status_summary
+    }
+}
+
+pub fn solve_request(req: SolveRequest) -> SolveResponse {
+    match try solve_scene(req) {
+        .Ok(scene) => .Ok { scene },
+        .Err(error) => .Err { error: error.to_solve_error() }
+    }
+}
+
+@export("mongd_solve_v1")
+pub fn mongd_solve_v1(input: [u8], mut out: [u8]) -> i32 {
+    if input.len() == 0 || input.len() > 262144 { return 0 }
+    let parsed = try std.json.decode_bytes<SolveRequest>(input)
+    let response: SolveResponse = match parsed {
+        .Ok(req) => solve_request(req),
+        .Err(_) => .Err { error: SolveError { code: "InvalidRequest", message: "Invalid solve request JSON.", field: .None } }
+    }
+    let encoded = std.json.encode(response)
+    let bytes = std.bytes.of_str(encoded)
+    let size = bytes.len().to_i32()
+    if bytes.len() > out.len() { return -size }
+    for i in 0..bytes.len() {
+        out[i] = bytes[i]
+    }
+    size
+}
+
+@export("mongd_frame_v1")
+pub fn mongd_frame_v1(input: [u8], mut out: [u8]) -> i32 {
+    eval_frame(input, mut out)
+}

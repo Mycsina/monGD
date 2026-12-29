@@ -1,0 +1,100 @@
+namespace mongd
+
+priv fn emit_point_plane_distance(id: str, step: str, p: Point3, plane: Plane3, extent: f64) -> str needs { Construction, Tolerance } {
+    let (foot, signed) = project_point_onto_plane(p, plane)
+    emit_hinged_point("${id}.foot", step, "F", foot, .Result, 5.5)
+    let distance = std.f64.abs(signed)
+    if distance > Tolerance.pos_eps() {
+        let (u, _) = plane_basis(plane.normal)
+        attached_segment("${id}.normal_segment", step, .Result, p, foot, .EmergingSpatial, 1, "PF")
+        emit_right_angle_marker("${id}.right_angle", step, foot, point_sub(p, foot), u.as_vec(), std.f64.min(extent * 0.06, distance * 0.3), .EmergingSpatial, 1)
+    }
+    measure("${id}.distance", step, "Perpendicular distance", distance, "")
+    measure("${id}.signed", step, "Signed distance", signed, "")
+    measure("${id}.x", step, "Fₓ", foot.x, "")
+    measure("${id}.y", step, "Fᵧ", foot.y, "")
+    measure("${id}.z", step, "F_z", foot.z, "")
+    "d(P, α) = ${format_f64_2(distance)}."
+}
+
+pub fn solve_point_plane(p: Point3, plane_input: PlaneInput, extent: f64, mode: VisibilityMode) -> () needs { Tolerance, Construction } fails { GeomError } {
+    validate_finite_point(p, "p")?
+    let plane = Plane3.from_input(plane_input)?
+    scene_step("given", 1, .Given, "Given point P and plane α", "Draw P′ and P″ with the traces of α.")
+    given_point("p", "given", "P", p)
+    emit_plane_traces_and_handles("plane", "α", plane_input, plane, extent, "given")
+    scene_step("normal", 2, .Perpendicular, "Normal line n through P", "The normal projects perpendicular to each finite trace when its projection has direction.")
+    emit_monge_line_clipped("n", "normal", Line3 { origin: p, dir: plane.normal }, extent, mode, .Auxiliary, 1.8)
+    scene_step("foot", 3, .Intersect, "Perpendicular foot F = n ∩ α", "Locate the point where n pierces α.")
+    let result = emit_point_plane_distance("pf", "foot", p, plane, extent)
+    scene_step("length", 4, .Measure, "True length of PF", "Use the plan length of PF and its elevation difference.")
+    let (foot, signed) = project_point_onto_plane(p, plane)
+    if std.f64.abs(signed) > Tolerance.pos_eps() {
+        emit_true_length_triangle("pf.length", "length", p, foot)
+    }
+    scene_step("result", 5, .Result, "Point–plane distance", result)
+    Construction.set_status_summary(move result)
+}
+
+priv fn emit_common_perpendicular(f: Point3, g: Point3, first: Line3, second: Line3, extent: f64) -> () needs { Construction } {
+    emit_hinged_point("f", "perpendicular", "F", f, .Result, 5.5)
+    emit_hinged_point("g", "perpendicular", "G", g, .Result, 5.5)
+    attached_segment("fg", "perpendicular", .Result, f, g, .EmergingSpatial, 1, "FG")
+    let normal = point_sub(g, f)
+    let size = std.f64.min(extent * 0.06, vec_norm(normal) * 0.3)
+    emit_right_angle_marker("f.right_angle", "perpendicular", f, first.dir.as_vec(), normal, size, .EmergingSpatial, 1)
+    emit_right_angle_marker("g.right_angle", "perpendicular", g, second.dir.as_vec(), vec_scale(normal, -1.0), size, .EmergingSpatial, 1)
+}
+
+pub fn solve_skew_distance(a: Point3, b: Point3, c: Point3, d: Point3, extent: f64, mode: VisibilityMode) -> () needs { Tolerance, Construction } fails { GeomError } {
+    let closest = closest_points_lines(a, b, c, d)?
+    let first = Line3.from_points(a, b)?
+    let second = Line3.from_points(c, d)?
+    let u = first.dir.as_vec()
+    let v = second.dir.as_vec()
+    let cross = vec_cross(u, v)
+    scene_step("given", 1, .Given, "Given lines r = AB and s = CD", "Use two pairs of Monge projections to define the lines.")
+    given_point("a", "given", "A", a)
+    given_point("b", "given", "B", b)
+    given_point("c", "given", "C", c)
+    given_point("d", "given", "D", d)
+    emit_monge_line_clipped("r", "given", first, extent, mode, .Given, 2.0)
+    emit_monge_line_clipped("s", "given", second, extent, mode, .Given, 2.0)
+
+    if vec_norm(cross) > Tolerance.ang_eps() {
+        let normal = normalize(cross)?
+        let auxiliary = Plane3 { normal, d: -(normal.x * a.x + normal.y * a.y + normal.z * a.z) }
+        scene_step("auxiliary", 2, .AuxiliaryPlane, "Auxiliary plane through r parallel to s", "The cross product of the line directions is normal to the auxiliary plane.")
+        emit_clipped_plane("auxiliary.sheet", "auxiliary", "β", auxiliary, extent, .Auxiliary)
+        scene_step("projection", 3, .Project, "Project s into β", "The projected line meets r at the nearest point F.")
+        let (projected_c, _) = project_point_onto_plane(c, auxiliary)
+        emit_monge_line_clipped("projected.s", "projection", Line3 { origin: projected_c, dir: second.dir }, extent, mode, .Auxiliary, 1.6)
+        if closest is .Skew { f, .. } {
+            emit_hinged_point("projected.f", "projection", "F", f, .Auxiliary, 4.0)
+        }
+    } else {
+        scene_step("auxiliary", 2, .AuxiliaryPlane, "Compare parallel directions", "Their cross product vanishes, so the two directions do not define a unique auxiliary plane.")
+        scene_step("projection", 3, .Project, "Project A onto s", "Use the perpendicular component of the displacement between the lines.")
+    }
+
+    let (distance, result): (f64, str) = match closest {
+        .Skew { f, g, distance, .. } => {
+            emit_common_perpendicular(f, g, first, second, extent)
+            (distance, "Skew lines. The common perpendicular gives the distance.")
+        },
+        .Intersecting { p, .. } => {
+            emit_hinged_point("i", "perpendicular", "I", p, .Result, 5.5)
+            (0.0, "Intersecting lines. The distance is zero.")
+        },
+        .Parallel { distance, foot_on_cd } => {
+            emit_common_perpendicular(a, foot_on_cd, first, second, extent)
+            (distance, "Parallel lines. Every perpendicular connector has the same length.")
+        },
+        .Coincident => (0.0, "Coincident lines. The distance is zero.")
+    }
+    scene_step("perpendicular", 4, .Perpendicular, "Common perpendicular FG", result)
+    scene_step("result", 5, .Result, "Distance and angle between the lines", result)
+    measure("distance", "result", "True distance |FG|", distance, "")
+    measure("angle", "result", "Angle between lines", degrees(std.f64.atan2(vec_norm(cross), std.f64.abs(vec_dot(u, v)))), "deg")
+    Construction.set_status_summary(move result)
+}

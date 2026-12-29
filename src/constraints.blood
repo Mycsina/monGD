@@ -1,0 +1,204 @@
+namespace mongd
+
+priv fn editable_plane_traces(input: PlaneInput, plane: Plane3) -> Option<PlaneInput> needs { Tolerance } {
+    if input is .Traces { .. } { return .Some(input) }
+    let n = plane.normal.as_vec()
+    if std.f64.abs(n.x) <= Tolerance.ang_eps() { return .None }
+    let t = -plane.d / n.x
+    // Choose support offsets along the two traces, using a minimum off-LT distance.
+    let scale = std.f64.max(2.0, 4.0 * Tolerance.pos_eps() / std.f64.abs(n.x))
+    let hy = scale * n.x
+    let vz = scale * n.x
+    let candidate: PlaneInput = .Traces { t, hx: t - scale * n.y, hy, vx: t - scale * n.z, vz }
+    let validated = try Plane3.from_input(candidate)
+    if validated is .Ok(_) { .Some(candidate) } else { .None }
+}
+
+priv fn matches_point_handle(prefix: str, id: str) -> bool {
+    id == "${prefix}.plan" || id == "${prefix}.elevation" || id == "${prefix}.recall"
+}
+
+priv fn edit_point(prefix: str, p: Point3, edit: HandleEdit) -> Point3 {
+    if edit.handle_id == "${prefix}.plan" {
+        return Point3 { x: edit.x, y: -edit.v, z: p.z }
+    }
+    if edit.handle_id == "${prefix}.elevation" {
+        return Point3 { x: edit.x, y: p.y, z: edit.v }
+    }
+    if edit.handle_id == "${prefix}.recall" {
+        return Point3 { x: edit.x, y: p.y, z: p.z }
+    }
+    p
+}
+
+priv fn matches_trace_handle(prefix: str, id: str) -> bool {
+    id == "${prefix}.hinge" || id == "${prefix}.h" || id == "${prefix}.v"
+}
+
+priv fn matches_plane_handle(prefix: str, input: PlaneInput, id: str) -> bool {
+    if matches_trace_handle(prefix, id) { return true }
+    if input is .Through { .. } {
+        return matches_point_handle("${prefix}.a", id) || matches_point_handle("${prefix}.b", id) || matches_point_handle("${prefix}.c", id)
+    }
+    false
+}
+
+priv fn edit_plane(prefix: str, input: PlaneInput, edit: HandleEdit) -> PlaneInput needs { Tolerance } fails { GeomError } {
+    if !matches_plane_handle(prefix, input, edit.handle_id) { return input }
+    let updated = if matches_trace_handle(prefix, edit.handle_id) {
+        let plane = Plane3.from_input(input)?
+        let .Some(traces) = editable_plane_traces(input, plane) else {
+            fail .SingularProjection { handle: edit.handle_id.clone() }
+        }
+        let .Traces { t, hx, hy, vx, vz } = traces else {
+            fail .InconsistentTraces { plane: prefix.clone() }
+        }
+        if edit.handle_id == "${prefix}.hinge" {
+            let shift = edit.x - t
+            PlaneInput.Traces { t: edit.x, hx: hx + shift, hy, vx: vx + shift, vz }
+        } else if edit.handle_id == "${prefix}.h" {
+            PlaneInput.Traces { t, hx: edit.x, hy: -edit.v, vx, vz }
+        } else {
+            PlaneInput.Traces { t, hx, hy, vx: edit.x, vz: edit.v }
+        }
+    } else {
+        let .Through { a, b, c } = input else {
+            fail .InvalidReference { id: edit.handle_id.clone() }
+        }
+        PlaneInput.Through {
+            a: edit_point("${prefix}.a", a, edit),
+            b: edit_point("${prefix}.b", b, edit),
+            c: edit_point("${prefix}.c", c, edit)
+        }
+    }
+    let _ = Plane3.from_input(updated)?
+    updated
+}
+
+priv fn edit_plane_vertex(prefix: str, plane: Plane3, edit: HandleEdit) -> Point3 needs { Tolerance } fails { GeomError } {
+    let n = plane.normal.as_vec()
+    let handle = edit.handle_id
+    let result = if handle == "${prefix}.plan" {
+        if std.f64.abs(n.z) <= Tolerance.ang_eps() {
+            fail .SingularProjection { handle: handle.clone() }
+        }
+        Point3 { x: edit.x, y: -edit.v, z: plane_eval_z(plane, edit.x, -edit.v)? }
+    } else {
+        if std.f64.abs(n.y) <= Tolerance.ang_eps() {
+            fail .SingularProjection { handle: handle.clone() }
+        }
+        Point3 { x: edit.x, y: plane_eval_y(plane, edit.x, edit.v)?, z: edit.v }
+    }
+    validate_finite_point(result, handle)?
+    result
+}
+
+priv fn snapped_plane_vertex(plane: Plane3, p: Point3, id: str) -> Point3 fails { GeomError } {
+    validate_finite_point(p, id)?
+    let (projected, drift) = project_point_onto_plane(p, plane)
+    if !std.f64.is_finite(drift) || std.f64.abs(drift) > 0.00001 {
+        fail .NonCoplanarVertex { id: id.clone() }
+    }
+    projected
+}
+
+priv fn transport_vertices(input: PlaneInput, updated: PlaneInput, vertices: [Point3], trace_drag: bool) -> Vec<Point3> needs { Tolerance } fails { GeomError } {
+    let old = Plane3.from_input(input)?
+    let new_plane = Plane3.from_input(updated)?
+    let origin = Point3 { x: 0.0, y: 0.0, z: 0.0 }
+    let (from, _) = project_point_onto_plane(origin, old)
+    let (to, _) = project_point_onto_plane(origin, new_plane)
+    if trace_drag {
+        if editable_plane_traces(input, old) is .Some(.Traces { t, .. }) {
+            from = Point3 { x: t, y: 0.0, z: 0.0 }
+        }
+        if updated is .Traces { t, .. } {
+            to = Point3 { x: t, y: 0.0, z: 0.0 }
+        }
+    } else {
+        if input is .Through { a, .. } { from = a }
+        if updated is .Through { a, .. } { to = a }
+    }
+    let a = old.normal.as_vec()
+    let b = new_plane.normal.as_vec()
+    if vec_dot(a, b) < 0.0 { b = vec_scale(b, -1.0) }
+    let cross = vec_cross(a, b)
+    let sine = vec_norm(cross)
+    let angle = std.f64.atan2(sine, vec_dot(a, b))
+    let axis = try normalize(cross)
+    let result: Vec<Point3> = []
+    for i in 0..vertices.len() {
+        let p = snapped_plane_vertex(old, vertices[i], "v${i}")?
+        let rotated = if axis is .Ok(unit) { rotate_around_axis(p, from, unit, angle) } else { p }
+        let (q, _) = project_point_onto_plane(point_add(to, point_sub(rotated, from)), new_plane)
+        validate_finite_point(q, "v${i}")?
+        result.push(q)
+    }
+    result
+}
+
+priv fn edit_true_shape(input: PlaneInput, vertices: [Point3], axis: RabattementAxis, side: RabattementSide, edit: HandleEdit) -> ProblemSpec needs { Tolerance } fails { GeomError } {
+    if matches_plane_handle("plane", input, edit.handle_id) {
+        let plane = edit_plane("plane", input, edit)?
+        let moved = transport_vertices(input, plane, vertices, matches_trace_handle("plane", edit.handle_id))?
+        return .TrueShape { plane, vertices: moved, axis, side }
+    }
+    for i in 0..vertices.len() {
+        let prefix = "v${i}"
+        if edit.handle_id == "${prefix}.plan" || edit.handle_id == "${prefix}.elevation" {
+            let plane = Plane3.from_input(input)?
+            let p = edit_plane_vertex(prefix, plane, edit)?
+            let updated: Vec<Point3> = []
+            for j in 0..vertices.len() {
+                updated.push(if i == j { p } else { vertices[j] })
+            }
+            return .TrueShape { plane: input, vertices: updated, axis, side }
+        }
+    }
+    fail .InvalidReference { id: edit.handle_id.clone() }
+}
+
+priv fn edit_sandbox(points: Vec<SandboxPoint>, lines: Vec<SandboxLine>, planes: Vec<SandboxPlane>, constructions: Vec<SandboxConstruction>, edit: HandleEdit) -> ProblemSpec needs { Tolerance } fails { GeomError } {
+    let updated_points: Vec<SandboxPoint> = []
+    let updated_planes: Vec<SandboxPlane> = []
+    let matched = false
+    for p in points {
+        let prefix = "pt.${p.id}"
+        matched = matched || matches_point_handle(prefix, edit.handle_id)
+        let updated = SandboxPoint { id: p.id.clone(), label: p.label.clone(), pos: edit_point(prefix, p.pos, edit) }
+        updated_points.push(move updated)
+    }
+    for p in planes {
+        let prefix = "pl.${p.id}"
+        matched = matched || matches_plane_handle(prefix, p.input, edit.handle_id)
+        let updated = SandboxPlane { id: p.id.clone(), label: p.label.clone(), input: edit_plane(prefix, p.input, edit)? }
+        updated_planes.push(move updated)
+    }
+    if !matched { fail .InvalidReference { id: edit.handle_id.clone() } }
+    .Sandbox { points: updated_points, lines: lines.clone(), planes: updated_planes, constructions: constructions.clone() }
+}
+
+pub fn apply_handle_edit(problem: ProblemSpec, edit: HandleEdit) -> ProblemSpec needs { Tolerance } fails { GeomError } {
+    if !std.f64.is_finite(edit.x) || !std.f64.is_finite(edit.v) {
+        fail .NonFinite { field: "edit" }
+    }
+    if std.f64.abs(edit.x) > 100.0 || std.f64.abs(edit.v) > 100.0 {
+        fail .OutOfRange { field: "edit" }
+    }
+    let id = edit.handle_id
+    match problem {
+        .LineStudy { a, b } if matches_point_handle("a", id) || matches_point_handle("b", id) =>
+            .LineStudy { a: edit_point("a", a, edit), b: edit_point("b", b, edit) },
+        .LinePlane { a, b, plane } if matches_point_handle("a", id) || matches_point_handle("b", id) || matches_plane_handle("plane", plane, id) =>
+            .LinePlane { a: edit_point("a", a, edit), b: edit_point("b", b, edit), plane: edit_plane("plane", plane, edit)? },
+        .PlanePlane { alpha, beta } if matches_plane_handle("alpha", alpha, id) || matches_plane_handle("beta", beta, id) =>
+            .PlanePlane { alpha: edit_plane("alpha", alpha, edit)?, beta: edit_plane("beta", beta, edit)? },
+        .PointPlane { p, plane } if matches_point_handle("p", id) || matches_plane_handle("plane", plane, id) =>
+            .PointPlane { p: edit_point("p", p, edit), plane: edit_plane("plane", plane, edit)? },
+        .SkewDistance { a, b, c, d } if matches_point_handle("a", id) || matches_point_handle("b", id) || matches_point_handle("c", id) || matches_point_handle("d", id) =>
+            .SkewDistance { a: edit_point("a", a, edit), b: edit_point("b", b, edit), c: edit_point("c", c, edit), d: edit_point("d", d, edit) },
+        .TrueShape { plane, vertices, axis, side } => edit_true_shape(plane, vertices, axis, side, edit)?,
+        .Sandbox { points, lines, planes, constructions } => edit_sandbox(points, lines, planes, constructions, edit)?,
+        _ => fail .InvalidReference { id: id.clone() }
+    }
+}

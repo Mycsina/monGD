@@ -1,0 +1,63 @@
+namespace mongd
+
+priv fn given_point(id: str, step: str, label: str, p: Point3) -> () needs { Construction } {
+    emit_hinged_point(id, step, label, p, .Given, 4.5)
+    emit_point_handles(id, label, p)
+}
+
+priv fn emit_line_trace(id: str, step: str, a: Point3, b: Point3, horizontal: bool) -> str needs { Construction, Tolerance } {
+    let label = if horizontal { "H" } else { "V" }
+    let reference = if horizontal { "Π₁" } else { "Π₂" }
+    let trace = if horizontal { line_horizontal_trace(a, b) } else { line_frontal_trace(a, b) }
+    match trace {
+        .Point { p, .. } => {
+            emit_trace_point(id, step, label, p, horizontal)
+            "$label lies on $reference."
+        },
+        .Parallel => "The line is parallel to $reference.",
+        .Contained => "The entire line lies in $reference."
+    }
+}
+
+pub fn solve_line_study(a: Point3, b: Point3, extent: f64, mode: VisibilityMode) -> () needs { Tolerance, Construction } fails { GeomError } {
+    let line = Line3.from_points(a, b)?
+    let delta = point_sub(b, a)
+    let length = vec_norm(delta)
+    let plan = vec_norm(Vec3 { x: delta.x, y: delta.y, z: 0.0 })
+    let elevation = vec_norm(Vec3 { x: delta.x, y: 0.0, z: delta.z })
+    let alpha = degrees(std.f64.atan2(std.f64.abs(delta.z), plan))
+    let beta = degrees(std.f64.atan2(std.f64.abs(delta.y), elevation))
+
+    scene_step("given", 1, .Given, "Given points A and B", "Pair each plan and elevation using a recall line through LT.")
+    given_point("a", "given", "A", a)
+    given_point("b", "given", "B", b)
+    let labels: Vec<str> = []
+    if clip_line_to_box(line, extent) is .Some(segment) {
+        for span in split_segment_visibility(segment.a, segment.b, mode) {
+            labels.push(span.quadrant_label.clone())
+        }
+    }
+    let quadrants = std.text.join(labels, " → ")
+    let detail = if labels.is_empty() { "The line misses the scene box." } else { "The clipped line passes through $quadrants." }
+    scene_step("projections", 2, .ClassifyVisibility, "Line r = AB", detail)
+    emit_monge_line_clipped("r", "projections", line, extent, mode, .Spatial, 2.0)
+
+    let horizontal = emit_line_trace("h", "horizontal", a, b, true)
+    scene_step("horizontal", 3, .FindTrace, "Horizontal trace H", horizontal)
+    let frontal = emit_line_trace("v", "frontal", a, b, false)
+    scene_step("frontal", 4, .FindTrace, "Frontal trace V", frontal)
+    scene_step("length", 5, .Measure, "True length and inclinations", "Use the plan length as the base and the elevation difference as the perpendicular leg.")
+    emit_true_length_triangle("ab.length", "length", a, b)
+
+    scene_step("result", 6, .Result, "Line study results", detail)
+    measure("length", "result", "True length L", length, "")
+    measure("plan_length", "result", "Plan length l₁", plan, "")
+    measure("elevation_length", "result", "Elevation length l₂", elevation, "")
+    measure("inclination_horizontal", "result", "Inclination to Π₁", alpha, "deg")
+    measure("inclination_frontal", "result", "Inclination to Π₂", beta, "deg")
+    Construction.emit_measurement(move Measurement {
+        id: "quadrants", label: "Quadrants in order", value: labels.len().to_f64(), unit: "",
+        formatted: if labels.is_empty() { "Outside scene" } else { quadrants.clone() }, step_id: "result"
+    })
+    Construction.set_status_summary(move "L = ${format_f64_2(length)}. $detail")
+}

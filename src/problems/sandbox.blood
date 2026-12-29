@@ -1,0 +1,104 @@
+namespace mongd
+
+priv fn register_sandbox_id(mut ids: Set<str>, id: str) -> () fails { GeomError } {
+    if id.trim().is_empty() || !ids.insert(move id.clone()) {
+        fail .InvalidReference { id: id.clone() }
+    }
+}
+
+priv fn sandbox_lookup<T: Copy>(values: Map<str, T>, id: str) -> T fails { GeomError } {
+    let .Some(value) = values.lookup(id) else { fail .InvalidReference { id: id.clone() } }
+    value
+}
+
+priv struct SandboxGeometry {
+    points: Map<str, Point3>,
+    segments: Map<str, Segment3>,
+    lines: Map<str, Line3>,
+    planes: Map<str, Plane3>
+}
+
+priv fn sandbox_operation(id: str, op: SandboxOp, geometry: SandboxGeometry, extent: f64, mode: VisibilityMode) -> (StepKind, str) needs { Tolerance, Construction } fails { GeomError } {
+    let prefix = "op.${id}"
+    match op {
+        .LineTraces { line_id } => {
+            let segment = sandbox_lookup(geometry.segments, line_id)?
+            let h = emit_line_trace("${prefix}.h", prefix, segment.a, segment.b, true)
+            let v = emit_line_trace("${prefix}.v", prefix, segment.a, segment.b, false)
+            (.FindTrace, "$h $v")
+        },
+        .LinePlaneIntersect { line_id, plane_id } => {
+            let line = sandbox_lookup(geometry.lines, line_id)?
+            let plane = sandbox_lookup(geometry.planes, plane_id)?
+            (.Intersect, emit_line_plane_result("${prefix}.i", prefix, line, plane))
+        },
+        .PlanePlaneIntersect { alpha_id, beta_id } => {
+            let a = sandbox_lookup(geometry.planes, alpha_id)?
+            let b = sandbox_lookup(geometry.planes, beta_id)?
+            (.Intersect, emit_plane_plane_result("${prefix}.i", prefix, a, b, extent, mode))
+        },
+        .PointPlaneDistance { point_id, plane_id } => {
+            let p = sandbox_lookup(geometry.points, point_id)?
+            let plane = sandbox_lookup(geometry.planes, plane_id)?
+            let result = emit_point_plane_distance("${prefix}.distance", prefix, p, plane, extent)
+            (.Perpendicular, result)
+        },
+        .SegmentTrueLength { a_id, b_id } => {
+            let a = sandbox_lookup(geometry.points, a_id)?
+            let b = sandbox_lookup(geometry.points, b_id)?
+            let length = point_dist(a, b)
+            emit_true_length_triangle("${prefix}.length", prefix, a, b)
+            measure("${prefix}.length", prefix, "True segment length", length, "")
+            (.Measure, "True length = ${format_f64_2(length)}.")
+        }
+    }
+}
+
+pub fn solve_sandbox(points: [SandboxPoint], lines: [SandboxLine], planes: [SandboxPlane], constructions: [SandboxConstruction], extent: f64, mode: VisibilityMode) -> () needs { Tolerance, Construction } fails { GeomError } {
+    let ids = Set.new<str>()
+    let geometry = SandboxGeometry {
+        points: Map.new<str, Point3>(), segments: Map.new<str, Segment3>(),
+        lines: Map.new<str, Line3>(), planes: Map.new<str, Plane3>()
+    }
+    scene_step("given", 1, .Given, "Sandbox geometry", "Draw the supplied points, lines and planes.")
+    for p in points {
+        register_sandbox_id(mut ids, p.id)?
+        validate_finite_point(p.pos, p.id)?
+        geometry.points.insert(move p.id.clone(), p.pos)
+        given_point("pt.${p.id}", "given", p.label, p.pos)
+    }
+    for line in lines {
+        register_sandbox_id(mut ids, line.id)?
+        let a = sandbox_lookup(geometry.points, line.a_id)?
+        let b = sandbox_lookup(geometry.points, line.b_id)?
+        let r = Line3.from_points(a, b)?
+        geometry.lines.insert(move line.id.clone(), r)
+        geometry.segments.insert(move line.id.clone(), Segment3 { a, b })
+        let prefix = "ln.${line.id}"
+        emit_monge_line_clipped(prefix, "given", r, extent, mode, .Given, 2.0)
+        if clip_line_to_box(r, extent) is .Some(clipped) {
+            let mid = point_lerp(clipped.a, clipped.b, 0.5)
+            let vertex = Construction.push_vertex(scene_vertex(mid, .FoldingHorizontal, 0))
+            Construction.emit_primitive(move RenderPrimitive.Label {
+                id: "${prefix}.label", step_id: "given", role: .Given, vertex,
+                text: line.label.clone(), dx: 4.0, dy: -4.0
+            })
+        }
+    }
+    for p in planes {
+        register_sandbox_id(mut ids, p.id)?
+        let plane = Plane3.from_input(p.input)?
+        geometry.planes.insert(move p.id.clone(), plane)
+        emit_plane_traces_and_handles("pl.${p.id}", p.label, p.input, plane, extent, "given")
+    }
+    for i in 0..constructions.len() {
+        let action = constructions[i]
+        register_sandbox_id(mut ids, action.id)?
+        let (kind, detail) = sandbox_operation(action.id, action.op, geometry, extent, mode)?
+        scene_step("op.${action.id}", i + 2, kind, action.label, detail)
+    }
+    let count = constructions.len()
+    let result = "$count sandbox constructions completed."
+    scene_step("result", count + 2, .Result, "Sandbox results", result)
+    Construction.set_status_summary(move result)
+}

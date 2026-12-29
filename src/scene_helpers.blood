@@ -1,0 +1,194 @@
+namespace mongd
+
+priv fn scene_step(id: str, index: u64, kind: StepKind, title: str, detail: str) -> () needs { Construction } {
+    Construction.emit_step(move ConstructionStep {
+        id: id.clone(), index, kind, title: title.clone(), detail: detail.clone(),
+        depends_on: [], primitive_ids: []
+    })
+}
+
+priv fn measure(id: str, step_id: str, label: str, value: f64, unit: str) -> () needs { Construction } {
+    let formatted = format_f64_2(value)
+    Construction.emit_measurement(move Measurement {
+        id: id.clone(), label: label.clone(), value, unit: unit.clone(), formatted, step_id: step_id.clone()
+    })
+}
+
+priv fn degrees(angle: f64) -> f64 {
+    angle * (180.0 / std.f64.PI)
+}
+
+priv fn scene_point(id: str, step_id: str, label: str, role: PrimRole, vertex: u64, radius: f64) -> () needs { Construction } {
+    Construction.emit_primitive(move RenderPrimitive.Point {
+        id: id.clone(), step_id: step_id.clone(), role, vertex, label: label.clone(), radius
+    })
+}
+
+priv fn scene_segment(id: str, step_id: str, role: PrimRole, a: u64, b: u64, style: StrokeStyle, width: f64, label: str) -> () needs { Construction } {
+    Construction.emit_primitive(move RenderPrimitive.Segment {
+        id: id.clone(), step_id: step_id.clone(), role, a, b, style, width, label: label.clone()
+    })
+}
+
+priv fn attached_segment(id: str, step_id: str, role: PrimRole, a: Point3, b: Point3, attachment: VertexAttachment, fade: u32, label: str) -> () needs { Construction } {
+    let start = Construction.push_vertex(scene_vertex(a, attachment, fade))
+    let end = Construction.push_vertex(scene_vertex(b, attachment, fade))
+    scene_segment(id, step_id, role, start, end, .Solid, 1.8, label)
+}
+
+priv fn scene_polyline(id: str, step_id: str, role: PrimRole, points: [Point3], closed: bool, attachment: VertexAttachment, fade: u32) -> () needs { Construction } {
+    let vertices: Vec<u64> = []
+    for p in points {
+        vertices.push(Construction.push_vertex(scene_vertex(p, attachment, fade)))
+    }
+    Construction.emit_primitive(move RenderPrimitive.Polyline {
+        id: id.clone(), step_id: step_id.clone(), role, vertices, closed, style: .Solid, width: 1.8
+    })
+}
+
+pub fn emit_hinged_point(id: str, step_id: str, label: str, p: Point3, point_role: PrimRole, radius: f64) -> () needs { Construction } {
+    let plan = Construction.push_vertex(scene_vertex(p, .FoldingHorizontal, 0))
+    let elevation = Construction.push_vertex(scene_vertex(p, .FixedFrontal, 0))
+    let spatial = Construction.push_vertex(scene_vertex(p, .EmergingSpatial, 1))
+    scene_point("${id}.plan", step_id, "${label}′", .PlanProj, plan, radius)
+    scene_point("${id}.elevation", step_id, "${label}″", .ElevProj, elevation, radius)
+    scene_point("${id}.spatial", step_id, label, point_role, spatial, radius)
+    let hinge = Construction.push_vertex(scene_vertex(Point3 { x: p.x, y: 0.0, z: 0.0 }, .FixedFrontal, 0))
+    scene_segment("${id}.recall.plan", step_id, .Recall, plan, hinge, .Dotted, 1.0, "")
+    scene_segment("${id}.recall.elevation", step_id, .Recall, hinge, elevation, .Dotted, 1.0, "")
+    let from_plan = Construction.push_vertex(scene_vertex(p, .ProjectorFromPlan, 1))
+    let from_elevation = Construction.push_vertex(scene_vertex(p, .ProjectorFromElevation, 1))
+    scene_segment("${id}.from_plan", step_id, .Projector, from_plan, spatial, .Dotted, 1.0, "")
+    scene_segment("${id}.from_elevation", step_id, .Projector, from_elevation, spatial, .Dotted, 1.0, "")
+}
+
+priv fn scene_handle(prefix: str, suffix: str, label: str, projection: Projection, pos: Point2, constraint: HandleConstraint, reason: Option<str>) -> () needs { Construction } {
+    Construction.emit_handle(move EditHandle {
+        id: "${prefix}.${suffix}", label: label.clone(), projection, x: pos.x, v: pos.v,
+        constraint, param_path: prefix.clone(), enabled: reason.is_none(), reason: reason.clone()
+    })
+}
+
+pub fn emit_point_handles(prefix: str, label: str, p: Point3) -> () needs { Construction } {
+    scene_handle(prefix, "plan", "${label}′", .Plan, project_plan(p), .PlanPoint, .None)
+    scene_handle(prefix, "elevation", "${label}″", .Elevation, project_elevation(p), .ElevationPoint, .None)
+    scene_handle(prefix, "recall", label, .Plan, Point2 { x: p.x, v: 0.0 }, .RecallX, .None)
+}
+
+priv fn emit_plane_trace(id: str, step_id: str, label: str, trace: TraceKind, extent: f64, attachment: VertexAttachment) -> () needs { Construction } {
+    match trace {
+        .Finite { line } => {
+            if clip_line_to_box(line, extent) is .Some(segment) {
+                attached_segment(id, step_id, .Trace, segment.a, segment.b, attachment, 0, label)
+            }
+        },
+        .Absent => Construction.emit_warning(move "${label} has no finite trace."),
+        .Coincident => Construction.emit_warning(move "${label} coincides with its reference plane.")
+    }
+}
+
+pub fn emit_plane_traces_and_handles(prefix: str, symbol: str, input: PlaneInput, plane: Plane3, extent: f64, step_id: str) -> () needs { Construction, Tolerance } {
+    let traces = plane_traces(plane)
+    emit_plane_trace("${prefix}.trace.h", step_id, "${symbol}₁", traces.horizontal, extent, .FoldingHorizontal)
+    emit_plane_trace("${prefix}.trace.v", step_id, "${symbol}₂", traces.frontal, extent, .FixedFrontal)
+    let sheet = clip_plane_to_box(plane, extent)
+    if sheet.len() >= 3 {
+        emit_sheet("${prefix}.spatial", step_id, symbol, .Given, sheet, .EmergingSpatial, 2)
+    }
+    if input is .Through { a, b, c } {
+        emit_plane_support(prefix, "a", "${symbol}A", a, step_id)
+        emit_plane_support(prefix, "b", "${symbol}B", b, step_id)
+        emit_plane_support(prefix, "c", "${symbol}C", c, step_id)
+    }
+    if editable_plane_traces(input, plane) is .Some(traces_input) {
+        if traces_input is .Traces { t, hx, hy, vx, vz } {
+            scene_handle(prefix, "hinge", "${symbol} · LT", .Plan, Point2 { x: t, v: 0.0 }, .TraceHinge, .None)
+            scene_handle(prefix, "h", "${symbol}₁", .Plan, Point2 { x: hx, v: -hy }, .TraceHorizontalSupport, .None)
+            scene_handle(prefix, "v", "${symbol}₂", .Elevation, Point2 { x: vx, v: vz }, .TraceFrontalSupport, .None)
+        }
+    } else {
+        let reason: Option<str> = .Some("These traces have no unique finite hinge on LT.")
+        if traces.horizontal is .Finite { line } {
+            scene_handle(prefix, "h", "${symbol}₁", .Plan, project_plan(line.origin), .Locked, reason)
+        }
+        if traces.frontal is .Finite { line } {
+            scene_handle(prefix, "v", "${symbol}₂", .Elevation, project_elevation(line.origin), .Locked, reason)
+        }
+    }
+}
+
+priv fn emit_plane_support(prefix: str, suffix: str, label: str, p: Point3, step_id: str) -> () needs { Construction } {
+    let id = "${prefix}.${suffix}"
+    emit_hinged_point(id, step_id, label, p, .Given, 3.5)
+    emit_point_handles(id, label, p)
+}
+
+pub fn emit_right_angle_marker(id: str, step_id: str, corner: Point3, dir_a: Vec3, dir_b: Vec3, size: f64, attachment: VertexAttachment, fade_flags: u32) -> () needs { Construction } {
+    let .Ok(a) = try normalize(dir_a) else { return }
+    let .Ok(b) = try normalize(dir_b) else { return }
+    let start = point_add(corner, vec_scale(a.as_vec(), size))
+    let end = point_add(corner, vec_scale(b.as_vec(), size))
+    let points = [start, point_add(start, vec_scale(b.as_vec(), size)), end]
+    scene_polyline(id, step_id, .RightAngle, points, false, attachment, fade_flags)
+}
+
+pub fn emit_arc_polyline(id: str, step_id: str, center: Point3, start_dir: Vec3, axis: UnitVec3, angle: f64, radius: f64, segments: u64, role: PrimRole, attachment: VertexAttachment, fade_flags: u32) -> () needs { Construction } {
+    let .Ok(start_unit) = try normalize(start_dir) else { return }
+    if segments == 0 || radius <= 0.0 || angle == 0.0 { return }
+    let start = point_add(center, vec_scale(start_unit.as_vec(), radius))
+    let points: Vec<Point3> = []
+    for i in 0..=segments {
+        let t = i.to_f64() / segments.to_f64()
+        points.push(rotate_around_axis(start, center, axis, angle * t))
+    }
+    scene_polyline(id, step_id, role, points, false, attachment, fade_flags)
+}
+
+pub fn emit_trace_point(id: str, step_id: str, label: str, p: Point3, is_horizontal: bool) -> () needs { Construction } {
+    let trace = if is_horizontal { Point3 { x: p.x, y: p.y, z: 0.0 } } else { Point3 { x: p.x, y: 0.0, z: p.z } }
+    emit_hinged_point(id, step_id, label, trace, .Trace, 4.5)
+}
+
+pub fn emit_monge_line_clipped(id: str, step_id: str, line: Line3, extent: f64, mode: VisibilityMode, role: PrimRole, width: f64) -> () needs { Construction, Tolerance } {
+    if clip_line_to_box(line, extent) is .Some(segment) {
+        let spans = split_segment_visibility(segment.a, segment.b, mode)
+        let plan = Construction.push_vertex(scene_vertex(segment.a, .FoldingHorizontal, 0))
+        let elevation = Construction.push_vertex(scene_vertex(segment.a, .FixedFrontal, 0))
+        for i in 0..spans.len() {
+            let span = spans[i]
+            let next_plan = Construction.push_vertex(scene_vertex(span.b, .FoldingHorizontal, 0))
+            let next_elev = Construction.push_vertex(scene_vertex(span.b, .FixedFrontal, 0))
+            let plan_role = if role == .Spatial || role == .Given { PrimRole.PlanProj } else { role }
+            let elev_role = if role == .Spatial || role == .Given { PrimRole.ElevProj } else { role }
+            scene_segment("${id}.plan.${i}", step_id, plan_role, plan, next_plan, visibility_style(span.plan_vis), width, "")
+            scene_segment("${id}.elevation.${i}", step_id, elev_role, elevation, next_elev, visibility_style(span.elev_vis), width, "")
+            plan = next_plan
+            elevation = next_elev
+        }
+        let start = Construction.push_vertex(scene_vertex(segment.a, .EmergingSpatial, 1))
+        let end = Construction.push_vertex(scene_vertex(segment.b, .EmergingSpatial, 1))
+        scene_segment("${id}.spatial", step_id, role, start, end, .Solid, width, "")
+    }
+}
+
+pub fn emit_true_length_triangle(id: str, step_id: str, a: Point3, b: Point3) -> () needs { Construction, Tolerance } {
+    let plan_a = Point3 { x: a.x, y: a.y, z: 0.0 }
+    let plan_b = Point3 { x: b.x, y: b.y, z: 0.0 }
+    let leg = point_sub(plan_b, plan_a)
+    let height = b.z - a.z
+    let normal = UnitVec3 { x: 0.0, y: 0.0, z: 1.0 }
+    let leg_dir = try normalize(leg)
+    let turn = if leg_dir is .Ok(dir) { vec_cross(normal.as_vec(), dir.as_vec()) } else { Vec3 { x: 0.0, y: 1.0, z: 0.0 } }
+    let rotated = point_add(plan_b, vec_scale(turn, std.f64.abs(height)))
+    let points = [plan_a, plan_b, rotated]
+    scene_polyline("${id}.plan", step_id, .Auxiliary, points, false, .FoldingHorizontal, 0)
+    attached_segment("${id}.hypotenuse", step_id, .TrueLength, plan_a, rotated, .FoldingHorizontal, 0, "L")
+    let corner = Point3 { x: b.x, y: b.y, z: a.z }
+    let spatial = [a, corner, b]
+    scene_polyline("${id}.spatial", step_id, .TrueLength, spatial, true, .EmergingSpatial, 1)
+    let size = std.f64.min(vec_norm(leg), std.f64.abs(height)) * 0.2
+    if size > Tolerance.pos_eps() {
+        emit_right_angle_marker("${id}.right_angle", step_id, plan_b, vec_scale(leg, -1.0), turn, size, .FoldingHorizontal, 0)
+        emit_arc_polyline("${id}.arc", step_id, plan_b, leg, normal, std.f64.HALF_PI, std.f64.abs(height), 20, .Arc, .FoldingHorizontal, 0)
+    }
+}

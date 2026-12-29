@@ -1,0 +1,101 @@
+namespace mongd
+
+priv fn emit_rabattement_outline(points: [Point3], hinge: Line3, step: str) -> () needs { Construction } {
+    let vertices: Vec<u64> = []
+    let dir = hinge.dir.as_vec()
+    for p in points {
+        let vertex = scene_vertex(p, .RabattementSpatial, 1)
+        vertex.hx = hinge.origin.x
+        vertex.hy = hinge.origin.y
+        vertex.hz = hinge.origin.z
+        vertex.dx = dir.x
+        vertex.dy = dir.y
+        vertex.dz = dir.z
+        vertices.push(Construction.push_vertex(vertex))
+    }
+    Construction.emit_primitive(move RenderPrimitive.Polygon {
+        id: "shape.animated", step_id: step.clone(), role: .Rabattement, vertices,
+        fill_alpha: 0.2, stroke_style: .Solid, label: ""
+    })
+}
+
+pub fn solve_true_shape(plane_input: PlaneInput, vertices: [Point3], axis: RabattementAxis, side: RabattementSide, extent: f64, mode: VisibilityMode) -> () needs { Tolerance, Construction } fails { GeomError } {
+    if vertices.len() < 3 || vertices.len() > 12 {
+        fail .OutOfRange { field: "vertices" }
+    }
+    let plane = Plane3.from_input(plane_input)?
+    let points: Vec<Point3> = []
+    for i in 0..vertices.len() {
+        points.push(snapped_plane_vertex(plane, vertices[i], "v${i}")?)
+    }
+    let normal = plane.normal.as_vec()
+    let horizontal = axis == .HorizontalTrace
+    let traces = plane_traces(plane)
+    let trace = if horizontal { traces.horizontal } else { traces.frontal }
+    let axis_label = if horizontal { "α₁" } else { "α₂" }
+    let .Finite { line: hinge } = trace else { fail .MissingHinge { axis: axis_label.clone() } }
+    let sign = if side == .Positive { 1.0 } else { -1.0 }
+    let target = if horizontal { Vec3 { x: 0.0, y: 0.0, z: sign } } else { Vec3 { x: 0.0, y: sign, z: 0.0 } }
+    let dir = hinge.dir.as_vec()
+    let phi = std.f64.atan2(vec_dot(dir, vec_cross(normal, target)), vec_dot(normal, target))
+    Construction.set_rabattement(move RabattementInfo {
+        available: true, target_angle: phi, hinge_origin: hinge.origin,
+        hinge_dir: Point3 { x: dir.x, y: dir.y, z: dir.z }, axis_label: axis_label.clone()
+    })
+
+    scene_step("given", 1, .Given, "Given polygon in α", "The vertex handles move within the plane.")
+    emit_plane_traces_and_handles("plane", "α", plane_input, plane, extent, "given")
+    scene_polyline("shape.plan", "given", .PlanProj, points, true, .FoldingHorizontal, 0)
+    scene_polyline("shape.elevation", "given", .ElevProj, points, true, .FixedFrontal, 0)
+    emit_sheet("shape.spatial", "given", "", .Given, points, .EmergingSpatial, 1)
+    let plan_reason: Option<str> = if std.f64.abs(normal.z) <= Tolerance.ang_eps() { .Some("The plan projection cannot determine elevation.") } else { .None }
+    let elev_reason: Option<str> = if std.f64.abs(normal.y) <= Tolerance.ang_eps() { .Some("The elevation projection cannot determine depth.") } else { .None }
+    for i in 0..points.len() {
+        let p = points[i]
+        let id = "v${i}"
+        let label = "P${i + 1}"
+        emit_hinged_point(id, "given", label, p, .Given, 4.0)
+        scene_handle(id, "plan", "${label}′", .Plan, project_plan(p), .PlaneVertexPlan, plan_reason)
+        scene_handle(id, "elevation", "${label}″", .Elevation, project_elevation(p), .PlaneVertexElevation, elev_reason)
+    }
+
+    scene_step("hinge", 2, .FindTrace, "Choose the rabattement hinge", "The selected trace $axis_label stays fixed throughout the rotation.")
+    emit_monge_line_clipped("hinge", "hinge", hinge, extent, mode, .Trace, 2.5)
+    scene_step("rotation", 3, .Rotate, "Rotate around the hinge", "Each vertex moves in a circle centered at its perpendicular foot on the hinge.")
+    emit_rabattement_outline(points, hinge, "rotation")
+    let rotated: Vec<Point3> = []
+    for i in 0..points.len() {
+        let p = points[i]
+        let center = point_add(hinge.origin, vec_scale(dir, vec_dot(point_sub(p, hinge.origin), dir)))
+        let radial = point_sub(p, center)
+        let radius = vec_norm(radial)
+        if radius > Tolerance.pos_eps() {
+            emit_arc_polyline("arc.${i}", "rotation", center, radial, hinge.dir, phi, radius, 32, .Arc, .Fixed3D, 10)
+        }
+        let q = rotate_around_axis(p, hinge.origin, hinge.dir, phi)
+        if horizontal { q.z = 0.0 } else { q.y = 0.0 }
+        rotated.push(q)
+    }
+
+    scene_step("result", 4, .Result, "True shape on the reference plane", "The rotated outline preserves edge lengths, perimeter and area.")
+    let attachment = if horizontal { VertexAttachment.FoldingHorizontal } else { VertexAttachment.FixedFrontal }
+    scene_polyline("shape.true", "result", .Rabattement, rotated, true, attachment, 8)
+    let perimeter = 0.0
+    let double_area = 0.0
+    let origin = rotated[0]
+    for i in 0..rotated.len() {
+        let p = rotated[i]
+        let q = rotated[(i + 1) % rotated.len()]
+        let vertex = Construction.push_vertex(scene_vertex(p, attachment, 8))
+        scene_point("shape.true.${i}", "result", "P*${i + 1}", .Rabattement, vertex, 4.0)
+        let length = point_dist(p, q)
+        perimeter += length
+        let cross = vec_cross(point_sub(p, origin), point_sub(q, origin))
+        double_area += if horizontal { cross.z } else { cross.y }
+        measure("edge.${i}", "result", "Edge ${i + 1}", length, "")
+    }
+    measure("perimeter", "result", "Perimeter", perimeter, "")
+    let area = std.f64.abs(double_area) / 2.0
+    measure("area", "result", "Area", area, "units²")
+    Construction.set_status_summary(move "True-shape area = ${format_f64_2(area)}.")
+}

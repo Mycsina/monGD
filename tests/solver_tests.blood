@@ -1,0 +1,399 @@
+namespace mongd
+
+priv fn solver_point(x: f64, y: f64, z: f64) -> Point3 { Point3 { x, y, z } }
+
+priv fn solver_plane() -> PlaneInput { .Implicit { a: 1.0, b: 1.0, c: 1.0, d: -4.0 } }
+
+priv fn solver_line() -> ProblemSpec {
+    .LineStudy { a: solver_point(-2.0, 2.0, 1.0), b: solver_point(2.0, -2.0, -1.0) }
+}
+
+priv fn solver_polygon() -> Vec<Point3> {
+    [solver_point(0.0, 1.0, 3.0), solver_point(2.0, 1.0, 1.0), solver_point(1.0, 3.0, 0.0)]
+}
+
+priv fn solver_request(problem: ProblemSpec, edit: Option<HandleEdit>) -> SolveRequest {
+    SolveRequest { version: 1, problem: problem.clone(), edit: edit.clone(), extent: 8.0, visibility_mode: .OpaquePlanes }
+}
+
+priv fn require_scene(response: SolveResponse) -> SceneGeometry fails { GeomError } {
+    match response {
+        .Ok { scene } => scene.clone(),
+        .Err { error } => fail .InvalidReference { id: "${error.code}: ${error.message}" }
+    }
+}
+
+priv fn require_measurement(scene: SceneGeometry, id: str) -> f64 fails { GeomError } {
+    for measurement in scene.measurements {
+        if measurement.id == id { return measurement.value }
+    }
+    fail .InvalidReference { id: id.clone() }
+}
+
+priv fn require_handle(scene: SceneGeometry, id: str) -> EditHandle fails { GeomError } {
+    for handle in scene.handles {
+        if handle.id == id { return handle.clone() }
+    }
+    fail .InvalidReference { id: id.clone() }
+}
+
+priv fn assert_solve_error(response: SolveResponse, code: str) -> () fails { GeomError } {
+    let .Err { error } = response else { fail .InvalidReference { id: "Expected $code" } }
+    assert error.code == code
+}
+
+priv fn near_value(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.00000001 }
+
+priv fn solver_edit(id: str, x: f64, v: f64) -> HandleEdit {
+    HandleEdit { handle_id: id.clone(), x, v }
+}
+
+test "line study emits hinges, projections, and textbook measurements" {
+    let scene = require_scene(solve_request(solver_request(solver_line(), .None)))?
+    assert scene.steps.len() == 7
+    assert scene.handles.len() == 6
+    assert near_value(require_measurement(scene, "length")?, 6.0)
+    assert near_value(require_measurement(scene, "plan_length")?, std.f64.sqrt(32.0))
+    assert near_value(require_measurement(scene, "elevation_length")?, std.f64.sqrt(20.0))
+    assert near_value(require_measurement(scene, "inclination_horizontal")?, degrees(std.f64.asin(1.0 / 3.0)))
+    assert near_value(require_measurement(scene, "inclination_frontal")?, degrees(std.f64.asin(2.0 / 3.0)))
+    assert require_measurement(scene, "quadrants")? == 2.0
+    assert require_handle(scene, "a.recall")?.v == 0.0
+
+    let plan = false
+    let elevation = false
+    let projector = false
+    for primitive in scene.primitives {
+        if primitive is .Segment { id, a, b, .. } {
+            let from = scene.vertices[a]
+            let to = scene.vertices[b]
+            if id == "a.recall.plan" {
+                assert from.attachment == .FoldingHorizontal
+                assert to.y == 0.0 && to.z == 0.0
+                plan = true
+            }
+            if id == "a.recall.elevation" {
+                assert from.y == 0.0 && from.z == 0.0
+                assert to.attachment == .FixedFrontal
+                elevation = true
+            }
+            if id == "a.from_plan" {
+                assert from.attachment == .ProjectorFromPlan && to.attachment == .EmergingSpatial
+                assert from.fade_flags == 1 && to.fade_flags == 1
+                projector = true
+            }
+        }
+    }
+    assert plan && elevation && projector
+    assert scene.steps[1].depends_on == ["step_ref"]
+    assert scene.steps[1].primitive_ids.contains("a.plan")
+}
+
+test "line plane solves transverse and vertical lines and classifies parallel and contained lines" {
+    let a = solver_point(0.0, 1.0, 1.0)
+    let b = solver_point(4.0, 1.0, 1.0)
+    let scene = require_scene(solve_request(solver_request(.LinePlane { a, b, plane: solver_plane() }, .None)))?
+    assert near_value(require_measurement(scene, "i.x")?, 2.0)
+    assert near_value(require_measurement(scene, "i.y")?, 1.0)
+    assert near_value(require_measurement(scene, "i.z")?, 1.0)
+    assert near_value(require_measurement(scene, "i.angle")?, degrees(std.f64.asin(1.0 / std.f64.sqrt(3.0))))
+    assert require_handle(scene, "plane.h")?.enabled
+
+    let vertical = require_scene(solve_request(solver_request(.LinePlane {
+        a, b: solver_point(0.0, 1.0, 4.0), plane: solver_plane()
+    }, .None)))?
+    assert near_value(require_measurement(vertical, "i.z")?, 3.0)
+    assert vertical.steps[2].detail.contains("frontally")
+
+    let horizontal: PlaneInput = .Implicit { a: 0.0, b: 0.0, c: 1.0, d: 0.0 }
+    let parallel = require_scene(solve_request(solver_request(.LinePlane { a, b, plane: horizontal }, .None)))?
+    assert parallel.status_summary.starts_with("Parallel")
+    let contained = require_scene(solve_request(solver_request(.LinePlane {
+        a: solver_point(0.0, 1.0, 0.0), b: solver_point(4.0, 1.0, 0.0), plane: horizontal
+    }, .None)))?
+    assert contained.status_summary.starts_with("Contained")
+}
+
+test "plane plane emits both trace crossings and classifies parallel and coincident planes" {
+    let alpha = solver_plane()
+    let beta: PlaneInput = .Implicit { a: 1.0, b: 0.0, c: 0.0, d: -2.0 }
+    let scene = require_scene(solve_request(solver_request(.PlanePlane { alpha, beta }, .None)))?
+    assert scene.steps[2].primitive_ids.contains("h.plan")
+    assert scene.steps[3].primitive_ids.contains("v.elevation")
+    assert scene.steps[4].primitive_ids.contains("i.spatial")
+    assert near_value(require_measurement(scene, "i.angle")?, degrees(std.f64.acos(1.0 / std.f64.sqrt(3.0))))
+
+    let offset: PlaneInput = .Implicit { a: 1.0, b: 1.0, c: 1.0, d: -6.0 }
+    let parallel = require_scene(solve_request(solver_request(.PlanePlane { alpha, beta: offset }, .None)))?
+    assert parallel.status_summary.starts_with("Parallel")
+    let coincident = require_scene(solve_request(solver_request(.PlanePlane { alpha, beta: alpha }, .None)))?
+    assert coincident.status_summary.starts_with("Coincident")
+    let horizontal: PlaneInput = .Implicit { a: 0.0, b: 0.0, c: 1.0, d: -1.0 }
+    let without_h = require_scene(solve_request(solver_request(.PlanePlane { alpha, beta: horizontal }, .None)))?
+    assert without_h.steps[2].primitive_ids.is_empty()
+    assert without_h.steps[4].primitive_ids.contains("i.spatial")
+}
+
+test "point plane measures the perpendicular foot and signed distance" {
+    let scene = require_scene(solve_request(solver_request(.PointPlane { p: solver_point(4.0, 4.0, 4.0), plane: solver_plane() }, .None)))?
+    assert near_value(require_measurement(scene, "pf.distance")?, 8.0 / std.f64.sqrt(3.0))
+    assert near_value(require_measurement(scene, "pf.signed")?, 8.0 / std.f64.sqrt(3.0))
+    assert near_value(require_measurement(scene, "pf.x")?, 4.0 / 3.0)
+    assert near_value(require_measurement(scene, "pf.y")?, 4.0 / 3.0)
+    assert near_value(require_measurement(scene, "pf.z")?, 4.0 / 3.0)
+    assert scene.steps[3].primitive_ids.contains("pf.right_angle")
+}
+
+test "skew distance handles skew, intersecting, parallel and coincident lines" {
+    let a = solver_point(0.0, 1.0, 1.0)
+    let b = solver_point(4.0, 1.0, 1.0)
+    let skew = require_scene(solve_request(solver_request(.SkewDistance {
+        a, b, c: solver_point(2.0, 0.0, 4.0), d: solver_point(2.0, 4.0, 4.0)
+    }, .None)))?
+    assert near_value(require_measurement(skew, "distance")?, 3.0)
+    assert near_value(require_measurement(skew, "angle")?, 90.0)
+    assert skew.steps[4].primitive_ids.contains("f.right_angle")
+    assert skew.steps[4].primitive_ids.contains("g.right_angle")
+    let intersecting = require_scene(solve_request(solver_request(.SkewDistance {
+        a, b, c: solver_point(2.0, 0.0, 1.0), d: solver_point(2.0, 4.0, 1.0)
+    }, .None)))?
+    assert intersecting.status_summary.starts_with("Intersecting")
+    assert require_measurement(intersecting, "distance")? == 0.0
+    let parallel = require_scene(solve_request(solver_request(.SkewDistance {
+        a, b, c: solver_point(0.0, 1.0, 4.0), d: solver_point(4.0, 1.0, 4.0)
+    }, .None)))?
+    assert parallel.status_summary.starts_with("Parallel")
+    assert near_value(require_measurement(parallel, "distance")?, 3.0)
+    let coincident = require_scene(solve_request(solver_request(.SkewDistance {
+        a, b, c: b, d: a
+    }, .None)))?
+    assert coincident.status_summary.starts_with("Coincident")
+    assert require_measurement(coincident, "distance")? == 0.0
+}
+
+test "rabattement measures area and perimeter and rejects invalid geometry" {
+    let vertices = solver_polygon()
+    let scene = require_scene(solve_request(solver_request(.TrueShape {
+        plane: solver_plane(), vertices: vertices.clone(), axis: .HorizontalTrace, side: .Positive
+    }, .None)))?
+    assert scene.rabattement.is_some()
+    assert near_value(require_measurement(scene, "area")?, 2.0 * std.f64.sqrt(3.0))
+    let perimeter = point_dist(vertices[0], vertices[1]) + point_dist(vertices[1], vertices[2]) + point_dist(vertices[2], vertices[0])
+    assert near_value(require_measurement(scene, "perimeter")?, perimeter)
+    assert scene.steps[3].primitive_ids.contains("shape.animated")
+    let off_plane: Vec<Point3> = [vertices[0], vertices[1], solver_point(1.0, 3.0, 1.0)]
+    assert_solve_error(solve_request(solver_request(.TrueShape {
+        plane: solver_plane(), vertices: off_plane, axis: .HorizontalTrace, side: .Positive
+    }, .None)), "NonCoplanarVertex")?
+    assert_solve_error(solve_request(solver_request(.TrueShape {
+        plane: .Implicit { a: 0.0, b: 0.0, c: 1.0, d: -1.0 },
+        vertices: [solver_point(0.0, 0.0, 1.0), solver_point(3.0, 0.0, 1.0), solver_point(0.0, 2.0, 1.0)],
+        axis: .HorizontalTrace, side: .Positive
+    }, .None)), "MissingHinge")?
+}
+
+priv fn sandbox_fixture(action: SandboxConstruction) -> ProblemSpec {
+    .Sandbox {
+        points: [
+            SandboxPoint { id: "a.1", label: "A", pos: solver_point(0.0, 1.0, 1.0) },
+            SandboxPoint { id: "b", label: "B", pos: solver_point(4.0, 1.0, -1.0) }
+        ],
+        lines: [SandboxLine { id: "r", label: "r", a_id: "a.1", b_id: "b" }],
+        planes: [
+            SandboxPlane { id: "alpha", label: "α", input: solver_plane() },
+            SandboxPlane { id: "beta", label: "β", input: .Implicit { a: 1.0, b: 0.0, c: 0.0, d: -2.0 } }
+        ],
+        constructions: [
+            SandboxConstruction { id: "trace", label: "Line traces", op: .LineTraces { line_id: "r" } },
+            SandboxConstruction { id: "pierce", label: "Piercing point", op: .LinePlaneIntersect { line_id: "r", plane_id: "beta" } },
+            SandboxConstruction { id: "cross", label: "Common line", op: .PlanePlaneIntersect { alpha_id: "alpha", beta_id: "beta" } },
+            SandboxConstruction { id: "distance", label: "Point distance", op: .PointPlaneDistance { point_id: "a.1", plane_id: "beta" } },
+            action.clone()
+        ]
+    }
+}
+
+test "sandbox executes all five operations in order and validates IDs and references" {
+    let action = SandboxConstruction { id: "length", label: "Segment length", op: .SegmentTrueLength { a_id: "a.1", b_id: "b" } }
+    let scene = require_scene(solve_request(solver_request(sandbox_fixture(action), .None)))?
+    assert scene.steps.len() == 8
+    assert scene.steps[2].id == "op.trace"
+    assert scene.steps[6].id == "op.length"
+    assert near_value(require_measurement(scene, "op.pierce.i.x")?, 2.0)
+    assert near_value(require_measurement(scene, "op.distance.distance.distance")?, 2.0)
+    assert near_value(require_measurement(scene, "op.length.length")?, std.f64.sqrt(20.0))
+    assert require_handle(scene, "pt.a.1.plan")?.enabled
+    assert require_handle(scene, "pl.alpha.hinge")?.enabled
+
+    let missing = SandboxConstruction { id: "missing", label: "Missing line", op: .LineTraces { line_id: "unknown" } }
+    assert_solve_error(solve_request(solver_request(sandbox_fixture(missing), .None)), "InvalidReference")?
+    let duplicate = SandboxConstruction { id: "trace", label: "Duplicate ID", op: .LineTraces { line_id: "r" } }
+    assert_solve_error(solve_request(solver_request(sandbox_fixture(duplicate), .None)), "InvalidReference")?
+}
+
+test "point handle editing preserves the unedited axis and round-trips the canonical problem" {
+    let source = solver_line()
+    let plan = solver_edit("a.plan", 3.0, -4.0)
+    let elevation = solver_edit("a.elevation", -3.0, 5.0)
+    let recall = solver_edit("a.recall", 1.0, 90.0)
+    let from_plan = provide { Tolerance.Standard(8.0) } { apply_handle_edit(source, plan)? }
+    let from_elevation = provide { Tolerance.Standard(8.0) } { apply_handle_edit(from_plan, elevation)? }
+    let from_recall = provide { Tolerance.Standard(8.0) } { apply_handle_edit(from_elevation, recall)? }
+    let .LineStudy { a: plan_a, .. } = from_plan else { fail GeomError.InvalidReference { id: "plan edit" } }
+    let .LineStudy { a: elevation_a, .. } = from_elevation else { fail GeomError.InvalidReference { id: "elevation edit" } }
+    let .LineStudy { a: recall_a, .. } = from_recall else { fail GeomError.InvalidReference { id: "recall edit" } }
+    assert plan_a == solver_point(3.0, 4.0, 1.0)
+    assert elevation_a == solver_point(-3.0, 4.0, 5.0)
+    assert recall_a == solver_point(1.0, 4.0, 5.0)
+    let scene = require_scene(solve_request(solver_request(from_elevation, .Some(recall))))?
+    assert scene.problem == from_recall
+    assert require_handle(scene, "a.plan")?.x == 1.0
+    assert require_handle(scene, "a.elevation")?.x == 1.0
+    assert_solve_error(solve_request(solver_request(source, .Some(solver_edit("a.missing", 0.0, 0.0)))), "InvalidReference")?
+    assert_solve_error(solve_request(solver_request(source, .Some(solver_edit("a.plan", 101.0, 0.0)))), "OutOfRange")?
+    assert_solve_error(solve_request(solver_request(source, .Some(solver_edit("a.plan", std.f64.INFINITY, 0.0)))), "NonFinite")?
+}
+
+test "true shape edits keep the dragged vertex and transported polygon on the plane" {
+    let plane = solver_plane()
+    let vertices = solver_polygon()
+    let original: ProblemSpec = .TrueShape { plane, vertices: vertices.clone(), axis: .HorizontalTrace, side: .Positive }
+    let plan_edit = solver_edit("v0.plan", 1.0, -1.5)
+    let plan_scene = require_scene(solve_request(solver_request(original, .Some(plan_edit.clone()))))?
+    let .TrueShape { vertices: plan_vertices, .. } = plan_scene.problem else { fail GeomError.InvalidReference { id: "TrueShape" } }
+    assert point_dist(plan_vertices[0], solver_point(1.0, 1.5, 1.5)) < 0.00000001
+    let elev_edit = solver_edit("v0.elevation", 1.0, 2.0)
+    let elev_scene = require_scene(solve_request(solver_request(plan_scene.problem, .Some(elev_edit))))?
+    let .TrueShape { vertices: elev_vertices, .. } = elev_scene.problem else { fail GeomError.InvalidReference { id: "TrueShape" } }
+    assert near_value(elev_vertices[0].y, 1.0)
+    assert near_value(elev_vertices[0].z, 2.0)
+
+    let trace_scene = require_scene(solve_request(solver_request(original, .Some(solver_edit("plane.h", 3.0, -3.0)))))?
+    let .TrueShape { plane: updated, vertices: moved, .. } = trace_scene.problem else { fail GeomError.InvalidReference { id: "TrueShape" } }
+    assert updated is .Traces { .. }
+    let solved = provide { Tolerance.Standard(8.0) } { Plane3.from_input(updated)? }
+    for i in 0..moved.len() {
+        let j = (i + 1) % moved.len()
+        assert near_value(plane_signed_dist(solved, moved[i]), 0.0)
+        assert near_value(point_dist(moved[i], moved[j]), point_dist(vertices[i], vertices[j]))
+    }
+
+    let shifted = require_scene(solve_request(solver_request(original, .Some(solver_edit("plane.hinge", 5.0, 99.0)))))?
+    let .TrueShape { vertices: shifted_vertices, .. } = shifted.problem else { fail GeomError.InvalidReference { id: "TrueShape" } }
+    for i in 0..vertices.len() {
+        assert point_dist(shifted_vertices[i], point_add(vertices[i], Vec3 { x: 1.0, y: 0.0, z: 0.0 })) < 0.00000001
+    }
+
+    let vertical: ProblemSpec = .TrueShape {
+        plane: .Implicit { a: 1.0, b: 0.0, c: 0.0, d: 0.0 },
+        vertices: [solver_point(0.0, 0.0, 1.0), solver_point(0.0, 3.0, 1.0), solver_point(0.0, 0.0, 2.0)],
+        axis: .HorizontalTrace, side: .Positive
+    }
+    let singular = require_scene(solve_request(solver_request(vertical, .None)))?
+    assert !require_handle(singular, "v0.plan")?.enabled
+    assert require_handle(singular, "v0.elevation")?.reason.is_some()
+    assert_solve_error(solve_request(solver_request(vertical, .Some(plan_edit))), "SingularProjection")?
+}
+
+test "through-plane support and sandbox trace handles edit their canonical inputs" {
+    let through: PlaneInput = .Through { a: solver_point(0.0, 1.0, 3.0), b: solver_point(2.0, 1.0, 1.0), c: solver_point(1.0, 3.0, 0.0) }
+    let original: ProblemSpec = .PointPlane { p: solver_point(1.0, 2.0, 4.0), plane: through }
+    let edited = require_scene(solve_request(solver_request(original, .Some(solver_edit("plane.a.recall", -1.0, 9.0)))))?
+    let .PointPlane { plane: .Through { a, .. }, .. } = edited.problem else { fail GeomError.InvalidReference { id: "Through" } }
+    assert a == solver_point(-1.0, 1.0, 3.0)
+    let convert = require_scene(solve_request(solver_request(original, .Some(solver_edit("plane.v", 1.0, 2.0)))))?
+    let .PointPlane { plane: .Traces { vx, vz, .. }, .. } = convert.problem else { fail GeomError.InvalidReference { id: "Traces" } }
+    assert vx == 1.0 && vz == 2.0
+
+    let action = SandboxConstruction { id: "length", label: "Segment length", op: .SegmentTrueLength { a_id: "a.1", b_id: "b" } }
+    let source = sandbox_fixture(action)
+    let points = require_scene(solve_request(solver_request(source, .Some(solver_edit("pt.a.1.elevation", 2.0, 5.0)))))?
+    let .Sandbox { points: updated_points, .. } = points.problem else { fail GeomError.InvalidReference { id: "Sandbox" } }
+    assert updated_points[0].pos == solver_point(2.0, 1.0, 5.0)
+    let planes = require_scene(solve_request(solver_request(source, .Some(solver_edit("pl.beta.v", 3.0, 4.0)))))?
+    let .Sandbox { planes: updated_planes, .. } = planes.problem else { fail GeomError.InvalidReference { id: "Sandbox" } }
+    let .Traces { vx, vz, .. } = updated_planes[1].input else { fail GeomError.InvalidReference { id: "Traces" } }
+    assert vx == 3.0 && vz == 4.0
+}
+
+test "WASM solve export negotiates capacity and round-trips structured JSON" {
+    let request = solver_request(solver_line(), .Some(solver_edit("a.recall", 1.0, 0.0)))
+    let input = std.bytes.of_str(std.json.encode(request))
+    let small = Vec.filled<u8>(8, 77)
+    let needed = -mongd_solve_v1(input, mut small)
+    assert needed > small.len().to_i32()
+    for byte in small { assert byte == 77 }
+    let out = Vec.filled<u8>(needed.to_u64() + 1, 77)
+    assert mongd_solve_v1(input, mut out) == needed
+    assert out[needed.to_u64()] == 77
+    let response = std.json.decode_bytes<SolveResponse>(out[0..needed.to_u64()])?
+    let actual = require_scene(response)?
+    let expected = require_scene(solve_request(request))?
+    assert actual.problem == expected.problem
+    assert actual.vertices.len() == expected.vertices.len()
+    assert actual.handles == expected.handles
+    assert near_value(require_measurement(actual, "length")?, require_measurement(expected, "length")?)
+
+    let invalid = std.bytes.of_str("{")
+    let written = mongd_solve_v1(invalid, mut out)
+    assert written > 0
+    assert_solve_error(std.json.decode_bytes<SolveResponse>(out[0..written.to_u64()])?, "InvalidRequest")?
+    let empty: Vec<u8> = []
+    assert mongd_solve_v1(empty, mut out) == 0
+    let oversized = Vec.filled<u8>(262145, 0)
+    assert mongd_solve_v1(oversized, mut out) == 0
+    request.version = 2
+    assert_solve_error(solve_request(request), "OutOfRange")?
+    request.version = 1
+    request.extent = 101.0
+    assert_solve_error(solve_request(request), "OutOfRange")?
+}
+
+test "WASM frame export matches the frame evaluator and reports insufficient capacity" {
+    let input = test_frame_input(1)
+    test_write_vertex(mut input, 0, 1, FVec3 { x: 2.0, y: 3.0, z: 4.0 })
+    let small = Vec.filled<u8>(31, 77)
+    assert mongd_frame_v1(input, mut small) == -32
+    assert small[0] == 77
+    let out = Vec.filled<u8>(32, 0)
+    assert mongd_frame_v1(input, mut out) == 32
+    assert frame_load_f64(out, 0) == 108.0 && frame_load_f64(out, 8) == 212.0
+    assert mongd_frame_v1(input[0..100], mut out) == 0
+}
+
+test "rabattement preserves every edge and lands on the reference plane" (seed: u64, mut tape: std.Tape) {
+    let a = 0.25 + tape.pick(40).to_f64() / 8.0
+    let b = (tape.pick(39).to_f64() - 19.0) / 8.0
+    let c = (tape.pick(39).to_f64() - 19.0) / 8.0
+    let d = (tape.pick(39).to_f64() - 19.0) / 8.0
+    let points: Vec<Point3> = [
+        solver_point(-d / a, 0.0, 0.0),
+        solver_point(-(b + d) / a, 1.0, 0.0),
+        solver_point(-(b + 2.0 * c + d) / a, 1.0, 2.0),
+        solver_point(-(2.0 * c + d) / a, 0.0, 2.0)
+    ]
+    let side = if tape.pick(2) == 0 { RabattementSide.Positive } else { RabattementSide.Negative }
+    for axis in [RabattementAxis.HorizontalTrace, RabattementAxis.FrontalTrace] {
+        let scene = require_scene(solve_request(solver_request(.TrueShape {
+            plane: .Implicit { a, b, c, d }, vertices: points.clone(), axis, side
+        }, .None)))?
+        let .Some(info) = scene.rabattement else { fail GeomError.InvalidReference { id: "rabattement" } }
+        let rotated: Vec<Point3> = []
+        for vertex in scene.vertices {
+            if vertex.attachment == .RabattementSpatial {
+                let p = transform_attached_vertex(3, vertex.x, vertex.y, vertex.z,
+                    vertex.hx, vertex.hy, vertex.hz, vertex.dx, vertex.dy, vertex.dz,
+                    std.f64.HALF_PI, 1.0, info.target_angle)
+                if axis == .HorizontalTrace { assert near_value(p.z, 0.0) } else { assert near_value(p.y, 0.0) }
+                rotated.push(solver_point(p.x, p.y, p.z))
+            }
+        }
+        assert rotated.len() == points.len()
+        for i in 0..points.len() {
+            let j = (i + 1) % points.len()
+            let expected = point_dist(points[i], points[j])
+            assert near_value(point_dist(rotated[i], rotated[j]), expected)
+            assert near_value(require_measurement(scene, "edge.${i}")?, expected)
+        }
+    }
+}
