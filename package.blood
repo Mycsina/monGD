@@ -1,0 +1,7 @@
+Package {
+    name: "mongd"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["mongd_solve_v1", "mongd_frame_v1"]
+    }
+}
