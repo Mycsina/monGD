@@ -6,9 +6,9 @@ priv fn emit_line_plane_result(id: str, step: str, line: Line3, plane: Plane3) -
     match intersect_line_plane(line, plane) {
         .Point { p, .. } => {
             emit_hinged_point(id, step, "I", p, .Result, 6.0)
-            measure("${id}.x", step, "Iₓ", p.x, "")
-            measure("${id}.y", step, "Iᵧ", p.y, "")
-            measure("${id}.z", step, "I_z", p.z, "")
+            measure("${id}.x", step, "I (x)", p.x, "")
+            measure("${id}.y", step, "I (y)", p.y, "")
+            measure("${id}.z", step, "I (z)", p.z, "")
             "Piercing point I = (${format_f64_2(p.x)}, ${format_f64_2(p.y)}, ${format_f64_2(p.z)})."
         },
         .Parallel => "Parallel. The line has no piercing point.",
@@ -33,7 +33,7 @@ pub fn solve_line_plane(a: Point3, b: Point3, plane_input: PlaneInput, extent: f
     let auxiliary = Plane3 { normal: unit, d: -vec_dot(unit.as_vec(), point_sub(a, Point3 { x: 0.0, y: 0.0, z: 0.0 })) }
     let detail = if vertical { "Use a frontally projecting plane through the vertical line." } else { "Use a vertically projecting plane containing r and its plan projection." }
     scene_step("auxiliary", 2, .AuxiliaryPlane, "Projecting plane β", detail)
-    emit_clipped_plane("beta.auxiliary", "auxiliary", "β", auxiliary, extent, .Auxiliary)
+    emit_clipped_plane("beta.auxiliary", "auxiliary", "β", auxiliary, extent * 0.65, .Auxiliary)
 
     match intersect_plane_plane(plane, auxiliary) {
         .Line { line: s } => {

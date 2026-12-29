@@ -91,7 +91,7 @@ pub fn emit_plane_traces_and_handles(prefix: str, symbol: str, input: PlaneInput
     let traces = plane_traces(plane)
     emit_plane_trace("${prefix}.trace.h", step_id, "${symbol}₁", traces.horizontal, extent, .FoldingHorizontal)
     emit_plane_trace("${prefix}.trace.v", step_id, "${symbol}₂", traces.frontal, extent, .FixedFrontal)
-    let sheet = clip_plane_to_box(plane, extent)
+    let sheet = clip_plane_to_box(plane, extent * 0.65)
     if sheet.len() >= 3 {
         emit_sheet("${prefix}.spatial", step_id, symbol, .Given, sheet, .EmergingSpatial, 2)
     }
@@ -189,6 +189,5 @@ pub fn emit_true_length_triangle(id: str, step_id: str, a: Point3, b: Point3) ->
     let size = std.f64.min(vec_norm(leg), std.f64.abs(height)) * 0.2
     if size > Tolerance.pos_eps() {
         emit_right_angle_marker("${id}.right_angle", step_id, plan_b, vec_scale(leg, -1.0), turn, size, .FoldingHorizontal, 0)
-        emit_arc_polyline("${id}.arc", step_id, plan_b, leg, normal, std.f64.HALF_PI, std.f64.abs(height), 20, .Arc, .FoldingHorizontal, 0)
     }
 }
