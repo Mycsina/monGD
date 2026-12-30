@@ -2,6 +2,8 @@
 
 Interactive Descriptive Geometry (Monge projection) solver compiled from Blood to standalone WebAssembly (`wasm32-unknown-unknown`).
 
+Live demo: [https://mongd.mycsina.xyz](https://mongd.mycsina.xyz)
+
 ## Features
 
 - **Dual input**: Drag paired Monge projections (`A'`, `A''`), recall lines, and plane traces directly on the 2D épure, or edit coordinates, plane representations (`Traces`, `Implicit`, `Through`), and constructions in the inspector.
@@ -37,4 +39,12 @@ cd web && bun test
 
 # Headless Chrome end-to-end verification
 bun run scripts/verify-e2e.ts
+```
+
+## Deployment
+
+Served behind Traefik on `mongd.mycsina.xyz` using the multi-stage Bun + Nginx container in `deploy/`:
+
+```sh
+docker compose -f deploy/docker-compose.yml up -d --build --wait
 ```

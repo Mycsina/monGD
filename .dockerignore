@@ -1,0 +1,14 @@
+.blood/
+.git/
+.github/
+.tmp-e2e-shots/
+web/node_modules/
+web/public/dist/
+tests/
+docs/
+scripts/
+*.exe
+*.dll
+*.o
+*.obj
+.DS_Store
