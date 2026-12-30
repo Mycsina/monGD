@@ -5,6 +5,7 @@ import { problemType, type EditHandle, type HandleEdit, type Point2, type Proble
 import type { ActiveStep } from "./timeline"
 
 export type ViewMode = "2d" | "split" | "morph"
+export const DEFAULT_PLANE_OPACITY = 35
 export interface Exercise {
   preset: string
   problem: ProblemSpec
@@ -14,9 +15,16 @@ export interface ShareState extends Exercise {
   view: ViewMode
   grid: boolean
   projectors: boolean
+  planeOpacity: number
   fold: number
   rabattement: number
   step: ActiveStep
+}
+
+function normalizePlaneOpacity(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.max(0, Math.min(100, Math.round(value)))
+    : DEFAULT_PLANE_OPACITY
 }
 
 export function serializeURL(state: ShareState): string {
@@ -35,7 +43,7 @@ export function deserializeURL(hash: string): ShareState | null {
       || typeof value.grid !== "boolean" || typeof value.projectors !== "boolean"
       || ![value.fold, value.rabattement].every(n => Number.isFinite(n) && n >= 0 && n <= 1)
       || !(value.step === "all" || Number.isSafeInteger(value.step) && value.step >= 0)) return null
-    return value
+    return { ...value, planeOpacity: normalizePlaneOpacity(value.planeOpacity) }
   } catch {
     return null
   }
@@ -51,6 +59,7 @@ export class StudioState {
   view: ViewMode = "morph"
   grid = true
   projectors = true
+  private opacity = DEFAULT_PLANE_OPACITY
   hovered: EditHandle | null = null
   selected: EditHandle | null = null
   ghost: Point2 | null = null
@@ -61,6 +70,7 @@ export class StudioState {
   constructor(private readonly solve: Solver, private readonly onChange: () => void = () => {}) {}
 
   get kind(): ProblemType { return problemType(this.exercise.problem) }
+  get planeOpacity() { return this.opacity }
   get canUndo() { return this.past.length > 0 && !this.dragStart }
   get canRedo() { return this.future.length > 0 && !this.dragStart }
 
@@ -108,6 +118,7 @@ export class StudioState {
       this.view = saved.view
       this.grid = saved.grid
       this.projectors = saved.projectors
+      this.opacity = normalizePlaneOpacity(saved.planeOpacity)
       return true
     }
     const error = saved ? this.error : null
@@ -135,6 +146,13 @@ export class StudioState {
 
   setProblem(problem: ProblemSpec) {
     return this.change({ ...this.exercise, problem })
+  }
+
+  setPlaneOpacity(value: number) {
+    const opacity = normalizePlaneOpacity(value)
+    if (opacity === this.opacity) return
+    this.opacity = opacity
+    this.onChange()
   }
 
   beginDrag(handle: EditHandle | null) {
@@ -174,6 +192,7 @@ export class StudioState {
   }
 
   share(fold: number, rabattement: number, step: ActiveStep): ShareState {
-    return { ...this.exercise, view: this.view, grid: this.grid, projectors: this.projectors, fold, rabattement, step }
+    return { ...this.exercise, view: this.view, grid: this.grid, projectors: this.projectors,
+      planeOpacity: this.planeOpacity, fold, rabattement, step }
   }
 }

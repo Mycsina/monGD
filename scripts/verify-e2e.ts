@@ -257,7 +257,24 @@ try {
     { kind: "TrueShape", preset: "triangle", view: "morph", fold: 1.0, rab: 0.78, shot: "05-rabattement-unfolded.png" },
     { kind: "SkewDistance", preset: "orthogonal", view: "morph", fold: 1.0, rab: 0.0, shot: "06-skew-lines-3d.png" },
     { kind: "Sandbox", preset: "studio", view: "split", fold: 1.0, rab: 0.0, shot: "07-sandbox-split.png" },
+    { kind: "SurfaceSection", preset: "cone-ellipse", view: "morph", fold: 1.0, rab: 0.8, shot: "09-cone-ellipse-rabattement.png" },
+    { kind: "SurfaceSection", preset: "cone-parabola", view: "split", fold: 1.0, rab: 0.0, shot: "10-cone-parabola-split.png" },
+    { kind: "SurfaceSection", preset: "cone-hyperbola", view: "morph", fold: 1.0, rab: 0.0, shot: "11-cone-hyperbola-3d.png" },
+    { kind: "SurfaceSection", preset: "sphere-circle", view: "morph", fold: 1.0, rab: 0.0, shot: null },
+    { kind: "SurfaceSection", preset: "pyramid-section", view: "morph", fold: 1.0, rab: 0.0, shot: null },
+    { kind: "SurfaceSection", preset: "prism-section", view: "morph", fold: 1.0, rab: 0.0, shot: null },
+    { kind: "CastShadow", preset: "shadow-triangle", view: "morph", fold: 1.0, rab: 0.0, shot: "12-shadow-triangle-fold.png" },
+    { kind: "CastShadow", preset: "shadow-pyramid", view: "split", fold: 1.0, rab: 0.0, shot: "13-shadow-pyramid-split.png" },
+    { kind: "LineSolid", preset: "pierce-cone", view: "morph", fold: 1.0, rab: 0.0, shot: "14-pierce-cone-3d.png" },
+    { kind: "LineSolid", preset: "pierce-cylinder", view: "morph", fold: 1.0, rab: 0.0, shot: null },
+    { kind: "LineSolid", preset: "pierce-sphere", view: "morph", fold: 1.0, rab: 0.0, shot: null },
   ];
+
+  // Test live Plane Opacity slider without errors
+  await cdp.eval("window.__MONGD_DEBUG__.setPlaneOpacity(15); window.__MONGD_DEBUG__.setPlaneOpacity(35);");
+  await Bun.sleep(80);
+  const opState = await cdp.eval<number>("window.__MONGD_DEBUG__.state.planeOpacity");
+  if (opState !== 35) throw new Error(`Expected planeOpacity 35, got ${opState}`);
 
   for (const entry of targets) {
     await cdp.eval(`window.__MONGD_DEBUG__.setPreset(${JSON.stringify(entry.preset)});`);

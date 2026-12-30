@@ -1,15 +1,17 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { point, presets } from "../src/presets"
+import { categories, point, presets } from "../src/presets"
 import { deserializeURL, serializeURL, StudioState } from "../src/state"
 import { choreography, radians, Timeline } from "../src/timeline"
-import type { HandleEdit, ProblemSpec, SolveRequest, SolveResponse } from "../src/types"
+import { problemType, type HandleEdit, type ProblemSpec, type SolveRequest, type SolveResponse } from "../src/types"
 import { MonGDWasm, type FrameHeader } from "../src/wasm"
 
 const engineFile = Bun.file(new URL("../public/mongd.wasm", import.meta.url))
+const hasEngine = await engineFile.exists()
+const wasmTest = test.skipIf(!hasEngine)
 let wasm: MonGDWasm
 
 beforeAll(async () => {
-  wasm = await MonGDWasm.load(await engineFile.arrayBuffer())
+  if (hasEngine) wasm = await MonGDWasm.load(await engineFile.arrayBuffer())
 })
 afterAll(() => wasm?.dispose())
 
@@ -37,9 +39,23 @@ function frameHeader(progress: number): FrameHeader {
   }
 }
 
+test("the preset catalog contains 28 unique presets across all 10 categories", () => {
+  expect(presets).toHaveLength(28)
+  expect(new Set(presets.map(preset => preset.id)).size).toBe(28)
+  expect(new Set(presets.map(preset => problemType(preset.problem))).size).toBe(10)
+  for (const [kind, { defaultPreset }] of Object.entries(categories)) {
+    expect(problemType(presetProblem(defaultPreset))).toBe(kind)
+  }
+  const state = new StudioState(() => { throw new Error("Sharing must not solve geometry") })
+  for (const { id, problem } of presets) {
+    const share = { ...state.share(0, 0, "all"), preset: id, problem }
+    expect(deserializeURL(serializeURL(share))).toEqual(share)
+  }
+})
+
 describe("Blood WASM solve protocol", () => {
   for (const preset of presets) {
-    test(`solves preset ${preset.id}`, () => {
+    wasmTest(`solves preset ${preset.id}`, () => {
       const scene = solved(wasm.solve(request(preset.problem)))
       expect(scene.vertices.length).toBeGreaterThan(0)
       expect(scene.primitives.length).toBeGreaterThan(0)
@@ -49,7 +65,7 @@ describe("Blood WASM solve protocol", () => {
     })
   }
 
-  test("a.plan updates x and y like numeric input and preserves z", () => {
+  wasmTest("a.plan updates x and y like numeric input and preserves z", () => {
     const problem = presetProblem("four-quadrant")
     if (!("LineStudy" in problem)) throw new Error("Expected LineStudy")
     const { a, b } = problem.LineStudy
@@ -60,7 +76,7 @@ describe("Blood WASM solve protocol", () => {
     expect(dragged).toEqual(numeric)
   })
 
-  test("a.elevation updates x and z and preserves y", () => {
+  wasmTest("a.elevation updates x and z and preserves y", () => {
     const problem = presetProblem("four-quadrant")
     if (!("LineStudy" in problem)) throw new Error("Expected LineStudy")
     const { a, b } = problem.LineStudy
@@ -68,7 +84,7 @@ describe("Blood WASM solve protocol", () => {
     expect(scene.problem).toEqual({ LineStudy: { a: point(1.5, a.y, 4.5), b } })
   })
 
-  test("v0.plan updates the vertex and keeps it on its plane", () => {
+  wasmTest("v0.plan updates the vertex and keeps it on its plane", () => {
     const problem = presetProblem("triangle")
     const { problem: edited } = solved(wasm.solve(request(problem, { handle_id: "v0.plan", x: 2, v: -3 })))
     if (!("TrueShape" in edited) || !("Implicit" in edited.TrueShape.plane)) throw new Error("Expected an implicit TrueShape plane")
@@ -79,7 +95,7 @@ describe("Blood WASM solve protocol", () => {
     expect(Math.abs(a * x + b * y + c * z + d)).toBeLessThan(1e-12)
   })
 
-  test("invalid and degenerate edits return structured errors and leave the engine usable", () => {
+  wasmTest("invalid and degenerate edits return structured errors and leave the engine usable", () => {
     const problem = presetProblem("frontal-line")
     if (!("LineStudy" in problem)) throw new Error("Expected LineStudy")
     const { b } = problem.LineStudy
@@ -96,7 +112,7 @@ describe("Blood WASM solve protocol", () => {
 })
 
 describe("Blood WASM frame protocol", () => {
-  test("flat projections are exact and intermediate frames retrace in reverse", () => {
+  wasmTest("flat projections are exact and intermediate frames retrace in reverse", () => {
     const { vertices } = solved(wasm.solve(request(presetProblem("four-quadrant"))))
     const flat = frameHeader(0)
     const progress = [0, 0.25, 0.5, 0.75, 1]
@@ -119,7 +135,7 @@ describe("Blood WASM frame protocol", () => {
     }
   })
 
-  test("growing one caller's output leaves other frame buffers intact", () => {
+  wasmTest("growing one caller's output leaves other frame buffers intact", () => {
     const { vertices } = solved(wasm.solve(request(presetProblem("frontal-quad"))))
     const epure = wasm.evalFrame(frameHeader(0), vertices, new Float64Array(0))
     const saved = Array.from(epure)
@@ -129,7 +145,7 @@ describe("Blood WASM frame protocol", () => {
     expect(wasm.evalFrame(frameHeader(1), vertices, space)).toBe(space)
   })
 
-  test("linear memory stabilizes during 200 solve and frame cycles", async () => {
+  wasmTest("linear memory stabilizes during 200 solve and frame cycles", async () => {
     const engine = await MonGDWasm.load(await engineFile.arrayBuffer())
     try {
       const initialMemory = engine.memoryByteLength
@@ -171,7 +187,7 @@ describe("studio controls", () => {
     expect(timeline.playing).toBe(false)
   })
 
-  test("undo and redo restore a full drag transaction and its solved scene", () => {
+  wasmTest("undo and redo restore a full drag transaction and its solved scene", () => {
     const state = new StudioState(req => wasm.solve(req))
     state.initialize(null)
     const initial = state.scene!
@@ -193,7 +209,7 @@ describe("studio controls", () => {
     expect(state.canRedo).toBe(false)
   })
 
-  test("a share hash round-trips the edited problem and the studio controls", () => {
+  wasmTest("a share hash round-trips the edited problem and the studio controls", () => {
     const state = new StudioState(req => wasm.solve(req))
     state.initialize(null)
     expect(state.loadPreset("triangle")).toBe(true)
@@ -202,6 +218,7 @@ describe("studio controls", () => {
     state.view = "split"
     state.grid = false
     state.projectors = false
+    state.setPlaneOpacity(72)
     const share = state.share(0.75, 0.4, 3)
     const hash = new URL(serializeURL(share), "https://example.test/").hash
     expect(deserializeURL(hash)).toEqual(share)
@@ -210,5 +227,34 @@ describe("studio controls", () => {
     const restored = new StudioState(req => wasm.solve(req))
     expect(restored.initialize(deserializeURL(hash))).toBe(true)
     expect(restored.share(share.fold, share.rabattement, share.step)).toEqual(share)
+  })
+
+  test("plane opacity defaults to 35 and redraws without solving or adding undo history", () => {
+    let redraws = 0
+    const state = new StudioState(() => { throw new Error("Plane opacity must not solve geometry") }, () => { redraws++ })
+    expect(state.planeOpacity).toBe(35)
+    state.setPlaneOpacity(-5)
+    expect(state.planeOpacity).toBe(0)
+    state.setPlaneOpacity(105)
+    expect(state.planeOpacity).toBe(100)
+    state.setPlaneOpacity(100)
+    expect(redraws).toBe(2)
+    expect(state.error).toBeNull()
+    expect(state.canUndo).toBe(false)
+  })
+
+  test("shared plane opacity round-trips and older links default to 35", () => {
+    const state = new StudioState(() => { throw new Error("Sharing must not solve geometry") })
+    for (const opacity of [0, 68, 100]) {
+      state.setPlaneOpacity(opacity)
+      const share = state.share(0, 0, "all")
+      expect(deserializeURL(serializeURL(share))).toEqual(share)
+    }
+
+    const { planeOpacity, ...olderShare } = state.share(0, 0, "all")
+    const olderHash = "#exercise=" + encodeURIComponent(JSON.stringify(olderShare))
+    expect(deserializeURL(olderHash)).toEqual({ ...olderShare, planeOpacity: 35 })
+    const malformedHash = "#exercise=" + encodeURIComponent(JSON.stringify({ ...olderShare, planeOpacity: "80" }))
+    expect(deserializeURL(malformedHash)?.planeOpacity).toBe(35)
   })
 })

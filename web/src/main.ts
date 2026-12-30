@@ -71,6 +71,7 @@ function start(wasm: MonGDWasm) {
       camera: epureInteraction.camera,
       grid: state.grid,
       projectors: state.projectors,
+      planeOpacity: state.planeOpacity,
       editable: edit,
       hovered: state.hovered,
       selected: state.selected,
@@ -136,6 +137,7 @@ function start(wasm: MonGDWasm) {
     state.view = saved.view
     state.grid = saved.grid
     state.projectors = saved.projectors
+    state.setPlaneOpacity(saved.planeOpacity)
     timeline.setFold(saved.fold)
     timeline.setRabattement(saved.rabattement)
     timeline.setStep(saved.step)
@@ -190,6 +192,7 @@ function start(wasm: MonGDWasm) {
   click("step-play", () => timeline.toggleSteps())
   click("step-all", () => timeline.setStep("all"))
   slider("fold", progress => fold(() => timeline.setFold(progress)))
+  slider("plane-opacity", value => state.setPlaneOpacity(value))
   slider("rabattement", progress => {
     if (state.view === "2d" || (state.view === "morph" && timeline.foldProgress === 0)) {
       fold(() => timeline.setFold(1))
@@ -273,6 +276,7 @@ function start(wasm: MonGDWasm) {
         kind: state.kind,
         view: state.view,
         visibilityMode: state.exercise.visibilityMode,
+        planeOpacity: state.planeOpacity,
         fold: timeline.foldProgress,
         rabattement: timeline.rabattementProgress,
         step: timeline.activeStepIndex,
@@ -287,6 +291,7 @@ function start(wasm: MonGDWasm) {
     },
     setPreset,
     setView,
+    setPlaneOpacity: (value: number) => state.setPlaneOpacity(value),
     setFold: (progress: number) => timeline.setFold(progress),
     setRabattement: (progress: number) => timeline.setRabattement(progress),
     setStep: (step: ActiveStep) => timeline.setStep(step),

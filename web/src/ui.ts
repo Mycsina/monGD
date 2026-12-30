@@ -1,6 +1,7 @@
-import { categories, implicit, point, presets } from "./presets"
+import { categories, implicit, mongeLight, piercingSolids, point, presets, sectionSolids, shadowSubjects } from "./presets"
 import type { StudioState } from "./state"
-import { problemType, type PlaneInput, type Point3, type ProblemSpec, type Problems, type SandboxOp } from "./types"
+import { problemType, type Measurement, type PlaneInput, type Point3, type ProblemSpec, type Problems,
+  type SandboxOp, type SectionSolid, type ShadowSubject } from "./types"
 import { choreography, type Timeline } from "./timeline"
 
 export function byId<T extends HTMLElement = HTMLElement>(id: string): T {
@@ -38,6 +39,8 @@ type OpKind = "LineTraces" | "LinePlaneIntersect" | "PlanePlaneIntersect" | "Poi
 
 const coordinates = ["x", "y", "z"] as const
 const planeKinds: Choice[] = [["Traces", "Traces"], ["Implicit", "Implicit"], ["Through", "Through three points"]]
+const rabattementAxes: Choice[] = [["HorizontalTrace", "Horizontal trace"], ["FrontalTrace", "Frontal trace"]]
+const rabattementSides: Choice[] = [["Positive", "Positive"], ["Negative", "Negative"]]
 const opKinds: Choice[] = [
   ["LineTraces", "Line traces"], ["LinePlaneIntersect", "Line–plane intersection"],
   ["PlanePlaneIntersect", "Plane–plane intersection"], ["PointPlaneDistance", "Point–plane distance"],
@@ -53,6 +56,10 @@ function at(root: unknown, path: Path): unknown {
 function write(root: unknown, path: Path, value: unknown) {
   const parent = at(root, path.slice(0, -1)) as Record<string | number, unknown>
   parent[path[path.length - 1]] = value
+}
+
+function measurementValue(measurement: Measurement): string {
+  return measurement.formatted || `${measurement.value} ${measurement.unit}`.trim()
 }
 
 function coefficients(plane: PlaneInput) {
@@ -166,6 +173,11 @@ export class StudioUI {
     }
     byId("grid").setAttribute("aria-pressed", String(state.grid))
     byId("projectors").setAttribute("aria-pressed", String(state.projectors))
+    const opacity = byId<HTMLInputElement>("plane-opacity")
+    const percent = `${state.planeOpacity}%`
+    opacity.value = String(state.planeOpacity)
+    opacity.setAttribute("aria-valuetext", percent)
+    byId("plane-opacity-value").textContent = percent
     byId("space-pane").hidden = state.view !== "split"
     byId("stage").dataset.view = state.view
 
@@ -223,7 +235,7 @@ export class StudioUI {
     for (const measurement of scene.measurements) {
       const card = element("div")
       card.className = "metric"
-      card.append(element("span", measurement.label), element("strong", measurement.formatted || `${measurement.value} ${measurement.unit}`.trim()))
+      card.append(element("span", measurement.label), element("strong", measurementValue(measurement)))
       target.append(card)
     }
     for (const warning of scene.warnings) {
@@ -236,13 +248,28 @@ export class StudioUI {
   private refreshSteps() {
     const target = byId("steps")
     const active = this.timeline.activeStepIndex
-    const steps = this.state.scene?.steps ?? []
-    if (target.children.length !== steps.length || this.state.scene !== this.lastScene) {
+    const scene = this.state.scene
+    const steps = scene?.steps ?? []
+    if (target.children.length !== steps.length || scene !== this.lastScene) {
       target.replaceChildren(...steps.map((step, index) => {
         const row = element("li")
         const select = button("", () => this.timeline.setStep(index + 1))
         select.append(element("span", String(index + 1).padStart(2, "0")), element("span", step.title))
-        row.append(select, element("p", step.detail))
+        const detail = element("div")
+        detail.className = "step-detail"
+        detail.id = `step-detail-${index + 1}`
+        select.setAttribute("aria-controls", detail.id)
+        if (step.detail) detail.append(element("p", step.detail))
+        const measurements = scene?.measurements.filter(item => item.step_id === step.id) ?? []
+        const count = step.primitive_ids.length
+        const computed = element("p", measurements.length
+          ? measurements.slice(0, 3).map(item => `${item.label} ${measurementValue(item)}`).join(" · ")
+          : step.kind === "Result" && scene?.status_summary
+            ? scene.status_summary
+            : `${count} drawing element${count === 1 ? "" : "s"}`)
+        computed.className = "step-computed"
+        detail.append(computed)
+        row.append(select, detail)
         return row
       }))
     }
@@ -250,9 +277,10 @@ export class StudioUI {
       const current = active === index + 1
       const select = row.firstElementChild!
       select.setAttribute("aria-current", current ? "step" : "false")
+      select.setAttribute("aria-expanded", String(current))
       select.classList.toggle("future", active !== "all" && index >= active)
       const detail = row.lastElementChild as HTMLElement
-      detail.hidden = !current || !detail.textContent
+      detail.hidden = !current
     })
   }
 
@@ -269,14 +297,16 @@ export class StudioUI {
     return this.state.setProblem(problem)
   }
 
-  private number(label: string, path: Path, accessible: string) {
+  private number(label: string, path: Path, accessible: string, integer = false) {
     const input = element("input")
     input.type = "number"
-    input.step = "any"
-    input.inputMode = "decimal"
+    input.step = integer ? "1" : "any"
+    input.inputMode = integer ? "numeric" : "decimal"
+    if (integer) input.min = "3"
     input.setAttribute("aria-label", accessible)
     input.addEventListener("input", () => {
-      if (Number.isFinite(input.valueAsNumber)) this.update(path, input.valueAsNumber)
+      const value = input.valueAsNumber
+      if (Number.isFinite(value) && (!integer || Number.isSafeInteger(value) && value >= 3)) this.update(path, value)
     })
     input.addEventListener("blur", () => { input.value = String(at(this.state.exercise.problem, path)) })
     this.bindings.push({ input, path })
@@ -305,10 +335,10 @@ export class StudioUI {
     }, path)
   }
 
-  private point(title: string, path: Path) {
+  private point(title: string, path: Path, labels: readonly string[] = coordinates) {
     const row = element("div")
     row.className = "fields"
-    row.append(...coordinates.map(axis => this.number(axis, [...path, axis], `${title} ${axis}`)))
+    row.append(...coordinates.map((axis, index) => this.number(labels[index], [...path, axis], `${title} ${axis}`)))
     return box(title, row)
   }
 
@@ -348,6 +378,12 @@ export class StudioUI {
     if ("PlanePlane" in problem) return "PlanePlane" + Object.keys(problem.PlanePlane.alpha)[0] + Object.keys(problem.PlanePlane.beta)[0]
     if ("PointPlane" in problem) return "PointPlane" + Object.keys(problem.PointPlane.plane)[0]
     if ("TrueShape" in problem) return "TrueShape" + Object.keys(problem.TrueShape.plane)[0] + problem.TrueShape.vertices.length
+    if ("CastShadow" in problem) {
+      const { subject } = problem.CastShadow
+      return "CastShadow" + Object.keys(subject)[0] + ("Polygon" in subject ? subject.Polygon.vertices.length : "")
+    }
+    if ("SurfaceSection" in problem) return "SurfaceSection" + Object.keys(problem.SurfaceSection.solid)[0] + Object.keys(problem.SurfaceSection.plane)[0]
+    if ("LineSolid" in problem) return "LineSolid" + Object.keys(problem.LineSolid.solid)[0]
     return problemType(problem)
   }
 
@@ -374,10 +410,25 @@ export class StudioUI {
       else if ("PlanePlane" in problem) target.replaceChildren(this.plane("Plane α", [kind, "alpha"]), this.plane("Plane β", [kind, "beta"]))
       else if ("PointPlane" in problem) target.replaceChildren(...points(["p"]), this.plane("Plane α", [kind, "plane"]))
       else if ("SkewDistance" in problem) target.replaceChildren(...points(["a", "b", "c", "d"]))
-      else {
+      else if ("CastShadow" in problem) {
+        target.replaceChildren(
+          this.point("Light direction", [kind, "light"], ["Lx", "Ly", "Lz"]),
+          button("45° Monge Light", () => {
+            this.update([kind, "light"], structuredClone(mongeLight))
+            this.refreshBindings()
+          }),
+          ...this.shadowSubject(problem.CastShadow.subject),
+        )
+      } else if ("SurfaceSection" in problem) {
+        target.replaceChildren(
+          ...this.solid(problem.SurfaceSection.solid, sectionSolids, [kind, "solid"]),
+          this.plane("Cutting Plane", [kind, "plane"]),
+          this.rabattement("SurfaceSection"),
+        )
+      } else if ("LineSolid" in problem) {
+        target.replaceChildren(...points(["a", "b"]), ...this.solid(problem.LineSolid.solid, piercingSolids, [kind, "solid"]))
+      } else {
         const { TrueShape } = problem
-        const axis = this.boundChoice("Axis", [["HorizontalTrace", "Horizontal trace"], ["FrontalTrace", "Frontal trace"]], [kind, "axis"])
-        const side = this.boundChoice("Side", [["Positive", "Positive"], ["Negative", "Negative"]], [kind, "side"])
         const vertices = TrueShape.vertices.map((_, i) => {
           const field = this.point(`Vertex ${i + 1}`, [kind, "vertices", i])
           field.append(this.remove(`vertex ${i + 1}`, () => {
@@ -405,10 +456,73 @@ export class StudioUI {
           vertices.push(onPlane(point(first.x + (middle.x - first.x) * ratio, first.y + (middle.y - first.y) * ratio, first.z + (middle.z - first.z) * ratio), plane))
           this.state.setProblem(current)
         })
-        target.replaceChildren(this.plane("Plane α", [kind, "plane"]), box("Rabattement", axis, side), ...vertices, add)
+        target.replaceChildren(this.plane("Plane α", [kind, "plane"]), this.rabattement("TrueShape"), ...vertices, add)
       }
     }
     this.refreshBindings()
+  }
+
+  private rabattement(kind: "TrueShape" | "SurfaceSection") {
+    return box("Rabattement",
+      this.boundChoice("Axis", rabattementAxes, [kind, "axis"]),
+      this.boundChoice("Side", rabattementSides, [kind, "side"]),
+    )
+  }
+
+  private variant(label: string, current: string, defaults: Record<string, ShadowSubject | SectionSolid>, path: Path) {
+    const values: Choice[] = Object.keys(defaults).map(kind => [kind, kind])
+    const field = this.choice(label, values, current, kind => {
+      if (!this.update(path, structuredClone(defaults[kind]))) field.querySelector("select")!.value = current
+    })
+    return field
+  }
+
+  private solid(solid: SectionSolid, defaults: Record<string, SectionSolid>, path: Path) {
+    const kind = Object.keys(solid)[0]
+    const value = [...path, kind]
+    const radius = this.number("Radius", [...value, "radius"], `${kind} radius`)
+    const fields = [this.variant("Solid type", kind, defaults, path)]
+    if ("Sphere" in solid) return [...fields, this.point("Center", [...value, "center"]), radius]
+    const top = "Cone" in solid || "Pyramid" in solid ? "apex" : "axis_top"
+    const sides = "Pyramid" in solid || "Prism" in solid
+      ? [this.number("Sides", [...value, "sides"], `${kind} sides`, true)] : []
+    return [...fields,
+      this.point("Base center", [...value, "base_center"]),
+      this.point(top === "apex" ? "Apex" : "Axis top", [...value, top]),
+      box("Base dimensions", radius, ...sides),
+    ]
+  }
+
+  private shadowSubject(subject: ShadowSubject) {
+    const kind = Object.keys(subject)[0]
+    const path = ["CastShadow", "subject"]
+    const value = [...path, kind]
+    const select = this.variant("Subject type", kind, shadowSubjects, path)
+    if ("Point" in subject) return [select, this.point("P", [...value, "p"])]
+    if ("Segment" in subject) return [select, this.point("A", [...value, "a"]), this.point("B", [...value, "b"])]
+    if ("Pyramid" in subject) return [
+      select, this.point("Base center", [...value, "base_center"]), this.point("Apex", [...value, "apex"]),
+      box("Base dimensions", this.number("Radius", [...value, "radius"], "Pyramid radius"),
+        this.number("Sides", [...value, "sides"], "Pyramid sides", true)),
+    ]
+    const vertexPath = [...value, "vertices"]
+    const vertices = subject.Polygon.vertices.map((_, index) => {
+      const title = `Vertex ${index + 1}`
+      const field = this.point(title, [...vertexPath, index])
+      field.append(this.remove(title, () => {
+        const vertices = (at(this.state.exercise.problem, vertexPath) as Point3[]).filter((_, i) => i !== index)
+        this.update(vertexPath, vertices)
+      }, subject.Polygon.vertices.length <= 3))
+      return field
+    })
+    const add = button("Add vertex", () => {
+      const vertices = at(this.state.exercise.problem, vertexPath) as Point3[]
+      const first = vertices[0]
+      const last = vertices.at(-1)!
+      const midpoint = point((first.x + last.x) / 2, (first.y + last.y) / 2, (first.z + last.z) / 2)
+      this.update(vertexPath, [...vertices, midpoint])
+    })
+    return [select, ...vertices, add]
   }
 
   private sandboxChange(change: (sandbox: Sandbox) => void) {

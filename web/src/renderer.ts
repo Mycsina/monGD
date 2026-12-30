@@ -1,4 +1,5 @@
 import { choreography, smoothstep, type ActiveStep } from "./timeline"
+import { DEFAULT_PLANE_OPACITY } from "./state"
 import type { EditHandle, Point2, PrimRole, RenderPrimitive, SceneGeometry, SceneVertex, StrokeStyle } from "./types"
 import { MAX_FRAME_VERTICES, type FrameHeader, type MonGDWasm } from "./wasm"
 
@@ -9,9 +10,11 @@ const colors: Record<PrimRole, string> = {
   ElevProj: "#3455B8", Spatial: "#28313F", Trace: "#465B6D", Projector: "#8793A3",
   Recall: "#8793A3", Auxiliary: "#8793A3", Result: "#C45316", TrueLength: "#0F766E",
   Rabattement: "#7C3AED", Arc: "#7C3AED", RightAngle: "#596777",
+  Shadow: "#35465D", LightRay: "#B8862C", SolidWire: "#344354", SectionCurve: "#C45316",
 }
 const widths: Partial<Record<PrimRole, number>> = {
   GroundLine: 1.8, Spatial: 2.3, Auxiliary: 0.9, Result: 2.6, TrueLength: 2,
+  Shadow: 1.35, LightRay: 1.0, SolidWire: 1.5, SectionCurve: 2.6, Rabattement: 2.1,
 }
 const dash: Record<StrokeStyle, number[]> = { Solid: [], Dashed: [5, 4], Dotted: [2, 3] }
 
@@ -19,6 +22,7 @@ export interface Camera { yaw: number; pitch: number; zoom: number }
 export const defaultCamera = (): Camera => ({ yaw: 0, pitch: 0, zoom: 1 })
 
 interface Graphic {
+  id: string
   role: PrimRole
   step: number
   indices: number[]
@@ -32,7 +36,16 @@ interface Graphic {
   offset?: [number, number]
   closed?: boolean
   grid?: boolean
-  sheet?: boolean
+}
+
+function planeSheet(item: Graphic) {
+  if (item.kind !== "fill") return null
+  if (item.role === "RefPlane") return { color: item.fill!, fill: 0.105, cap: 0.35, border: 0.30, width: 0.65 }
+  // The True Shape solver also uses the spatial suffix for the finite source polygon.
+  if (item.id === "shape.spatial" || !(item.id.endsWith(".spatial") || item.id.endsWith(".auxiliary"))) return null
+  if (item.role === "Given") return { color: "#7692AA", fill: 0.045, cap: 0.22, border: 0.24, width: 0.80 }
+  if (item.role === "Auxiliary") return { color: "#8793A3", fill: 0.025, cap: 0.16, border: 0.18, width: 0.70 }
+  return null
 }
 
 interface Drawing {
@@ -46,25 +59,25 @@ const drawings = new WeakMap<SceneGeometry, Drawing>()
 function graphic(primitive: RenderPrimitive, steps: Map<string, number>): Graphic | null {
   if ("Point" in primitive) {
     const p = primitive.Point
-    return { role: p.role, step: steps.get(p.step_id) ?? 0, indices: [p.vertex], kind: "point", width: p.radius, label: p.label }
+    return { id: p.id, role: p.role, step: steps.get(p.step_id) ?? 0, indices: [p.vertex], kind: "point", width: p.radius, label: p.label }
   }
   if ("Segment" in primitive) {
     const p = primitive.Segment
     if (p.role === "GroundLine") return null
-    return { role: p.role, step: steps.get(p.step_id) ?? 0, indices: [p.a, p.b], kind: "stroke", width: p.width, style: p.style, label: p.label }
+    return { id: p.id, role: p.role, step: steps.get(p.step_id) ?? 0, indices: [p.a, p.b], kind: "stroke", width: p.width, style: p.style, label: p.label }
   }
   if ("Polyline" in primitive) {
     const p = primitive.Polyline
-    return { role: p.role, step: steps.get(p.step_id) ?? 0, indices: p.vertices, kind: "stroke", width: p.width, style: p.style, closed: p.closed }
+    return { id: p.id, role: p.role, step: steps.get(p.step_id) ?? 0, indices: p.vertices, kind: "stroke", width: p.width, style: p.style, closed: p.closed }
   }
   if ("Polygon" in primitive) {
     const p = primitive.Polygon
     if (p.role === "RefPlane") return null
-    return { role: p.role, step: steps.get(p.step_id) ?? 0, indices: p.vertices, kind: "fill", alpha: p.fill_alpha, style: p.stroke_style, label: p.label, closed: true }
+    return { id: p.id, role: p.role, step: steps.get(p.step_id) ?? 0, indices: p.vertices, kind: "fill", alpha: p.fill_alpha, style: p.stroke_style, label: p.label, closed: true }
   }
   const p = primitive.Label
   if (p.role === "RefPlane" || p.role === "GroundLine") return null
-  return { role: p.role, step: steps.get(p.step_id) ?? 0, indices: [p.vertex], kind: "label", label: p.text, offset: [p.dx, p.dy] }
+  return { id: p.id, role: p.role, step: steps.get(p.step_id) ?? 0, indices: [p.vertex], kind: "label", label: p.text, offset: [p.dx, p.dy] }
 }
 
 function buildDrawing(scene: SceneGeometry | null): Drawing {
@@ -76,7 +89,7 @@ function buildDrawing(scene: SceneGeometry | null): Drawing {
   const drafting: SceneVertex[] = []
   const x = extent
   const v = extent * 0.76
-  function add(points: [number, number][], projection: "front" | "plan", config: Omit<Graphic, "indices" | "step">) {
+  function add(points: [number, number][], projection: "front" | "plan", config: Omit<Graphic, "id" | "indices" | "step">) {
     const indices = points.map(([x, v]) => {
       const index = vertices.length + drafting.length
       drafting.push({
@@ -86,19 +99,19 @@ function buildDrawing(scene: SceneGeometry | null): Drawing {
       })
       return index
     })
-    graphics.push({ ...config, indices, step: 0 })
+    graphics.push({ ...config, id: `draft.${indices[0]}`, indices, step: 0 })
   }
   for (const plane of ["front", "plan"] as const) {
     const frontal = plane === "front"
     const color = frontal ? "#B7C2D8" : "#B3CAC7"
     add([[-x, 0], [x, 0], [x, v], [-x, v]], plane, {
       role: "RefPlane", kind: "fill", fill: frontal ? "#DEE5F3" : "#DCEBE5",
-      alpha: 0.33, color, width: 0.7, closed: true, sheet: true,
+      color, closed: true,
     })
     const spacing = Math.max(1, Math.ceil(extent / 15))
     for (let i = -Math.floor(x); i < x; i++) {
       if (i % spacing) continue
-      add([[i, 0], [i, v]], plane, { role: "RefPlane", kind: "stroke", color, width: i === 0 ? 0.9 : 0.45, grid: true, sheet: true })
+      add([[i, 0], [i, v]], plane, { role: "RefPlane", kind: "stroke", color, width: i === 0 ? 0.9 : 0.45, grid: true })
       const tick = i % (2 * spacing) === 0 ? 0.14 : 0.08
       add([[i, 0], [i, tick]], plane, { role: "RefPlane", kind: "stroke", color: "#7E8C9C", width: 0.85, grid: true })
       if (frontal && i % (2 * spacing) === 0 && i !== 0) {
@@ -106,7 +119,7 @@ function buildDrawing(scene: SceneGeometry | null): Drawing {
       }
     }
     for (let i = spacing; i < v; i += spacing) {
-      add([[-x, i], [x, i]], plane, { role: "RefPlane", kind: "stroke", color, width: 0.45, grid: true, sheet: true })
+      add([[-x, i], [x, i]], plane, { role: "RefPlane", kind: "stroke", color, width: 0.45, grid: true })
     }
     add([[-x + .42, v - .5]], plane, { role: "RefPlane", kind: "label", label: frontal ? "Π₂" : "Π₁", color: frontal ? colors.ElevProj : colors.PlanProj })
   }
@@ -136,6 +149,7 @@ export interface DrawOptions {
   camera: Camera
   grid: boolean
   projectors: boolean
+  planeOpacity: number
   editable: boolean
   hovered: EditHandle | null
   selected: EditHandle | null
@@ -149,8 +163,8 @@ export class DraftRenderer {
   private width = 0
   private height = 0
   private header: FrameHeader | null = null
-  private frame = new Float64Array(0)
-  private aux = new Float64Array(0)
+  private frame: Float64Array = new Float64Array(0)
+  private aux: Float64Array = new Float64Array(0)
   private empty = buildDrawing(null)
   private reveal: number[] = []
   private lastScene: SceneGeometry | null = null
@@ -249,20 +263,23 @@ export class DraftRenderer {
       }
       opacity *= this.reveal[item.step] ?? 1
       if (opacity < 0.005) return []
-      return [{ item, opacity, depth: depth / item.indices.length, index }]
+      const sheet = planeSheet(item)
+      const layer = sheet ? 0 : item.grid ? 1 : 2
+      return [{ item, sheet, layer, opacity, depth: depth / item.indices.length, index }]
     })
     commands.sort((a, b) => {
-      if (progress === 0 && Boolean(a.item.sheet) !== Boolean(b.item.sheet)) return a.item.sheet ? -1 : 1
-      return a.depth - b.depth || a.index - b.index
+      if (progress === 0) return a.layer - b.layer || a.index - b.index
+      return a.depth - b.depth || Number(Boolean(b.sheet)) - Number(Boolean(a.sheet)) || a.index - b.index
     })
     const labels: Label[] = []
     const marks: Rect[] = []
-    for (const { item, opacity } of commands) {
+    const planeScale = (options.planeOpacity ?? DEFAULT_PLANE_OPACITY) / DEFAULT_PLANE_OPACITY
+    for (const { item, sheet, opacity } of commands) {
       if (item.kind === "point") {
         const i = item.indices[0] * 4
         marks.push({ left: frame[i] - 4, right: frame[i] + 4, top: frame[i + 1] - 4, bottom: frame[i + 1] + 4 })
       }
-      this.paint(item, frame, opacity, progress, options.step !== "all" && item.step > 0 && item.step === activeStep, labels)
+      this.paint(item, frame, opacity, progress, options.step !== "all" && item.step > 0 && item.step === activeStep, labels, sheet, planeScale)
     }
     this.paintLabels(labels, marks)
     if (options.editable) this.paintHandles(handlesForStep(scene, activeStep), options)
@@ -270,13 +287,17 @@ export class DraftRenderer {
     return animating
   }
 
-  private paint(item: Graphic, frame: Float64Array, opacity: number, progress: number, highlighted: boolean, labels: Label[]) {
+  private paint(item: Graphic, frame: Float64Array, opacity: number, progress: number, highlighted: boolean,
+    labels: Label[], sheet: ReturnType<typeof planeSheet>, planeScale: number) {
     const { ctx } = this
-    const color = item.color ?? colors[item.role]
+    const color = item.color ?? sheet?.color ?? colors[item.role]
     ctx.save()
-    ctx.globalAlpha = opacity
+    const strokeAlpha = sheet?.border ?? (item.role === "Shadow" ? 0.78
+      : item.role === "LightRay" ? (item.style === "Dashed" ? 0.38 : 0.68)
+      : item.role === "SolidWire" ? 0.92 : 1)
+    ctx.globalAlpha = opacity * strokeAlpha
     ctx.strokeStyle = ctx.fillStyle = color
-    ctx.lineWidth = widths[item.role] ?? item.width ?? 1.1
+    ctx.lineWidth = sheet?.width ?? widths[item.role] ?? item.width ?? 1.1
     if (item.role === "GroundLine" && item.width) ctx.lineWidth = item.width
     ctx.lineJoin = "round"
     ctx.lineCap = "round"
@@ -305,12 +326,17 @@ export class DraftRenderer {
       })
       if (item.closed) ctx.closePath()
       if (item.kind === "fill") {
-        ctx.fillStyle = item.fill ?? color
-        const isPlaneSheet = !item.sheet && (item.role === "Given" || item.role === "Auxiliary")
-        ctx.globalAlpha = opacity * (isPlaneSheet ? 0.08 : (item.alpha ?? 0.2))
-        ctx.fill()
-        ctx.globalAlpha = isPlaneSheet ? opacity * 0.35 : opacity
-        if (isPlaneSheet) ctx.lineWidth = 0.9
+        const fillAlpha = sheet ? Math.min(sheet.cap, Math.max(0, sheet.fill * planeScale))
+          : item.role === "Shadow" ? 0.22
+          : item.role === "SectionCurve" ? 0.075
+          : item.role === "Rabattement" ? 0.065
+          : (item.alpha ?? 0.2)
+        if (fillAlpha > 0) {
+          ctx.fillStyle = sheet?.color ?? color
+          ctx.globalAlpha = opacity * fillAlpha
+          ctx.fill()
+          ctx.globalAlpha = opacity * strokeAlpha
+        }
       }
       ctx.stroke()
     }

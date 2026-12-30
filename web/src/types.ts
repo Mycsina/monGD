@@ -1,5 +1,6 @@
 export interface Point2 { x: number; v: number }
 export interface Point3 { x: number; y: number; z: number }
+export interface Vec3 { x: number; y: number; z: number }
 export type Projection = "Plan" | "Elevation" | "Spatial"
 export type VisibilityMode = "OpaquePlanes" | "FirstQuadrantOnly" | "AllSolid"
 export type RabattementAxis = "HorizontalTrace" | "FrontalTrace"
@@ -9,6 +10,22 @@ export type PlaneInput =
   | { Traces: { t: number; hx: number; hy: number; vx: number; vz: number } }
   | { Implicit: { a: number; b: number; c: number; d: number } }
   | { Through: { a: Point3; b: Point3; c: Point3 } }
+
+export type ShadowSubject =
+  | { Point: { p: Point3 } }
+  | { Segment: { a: Point3; b: Point3 } }
+  | { Polygon: { vertices: Point3[] } }
+  | { Pyramid: { base_center: Point3; radius: number; sides: number; apex: Point3 } }
+
+export type PierceSolid =
+  | { Cone: { base_center: Point3; radius: number; apex: Point3 } }
+  | { Cylinder: { base_center: Point3; radius: number; axis_top: Point3 } }
+  | { Sphere: { center: Point3; radius: number } }
+
+export type SectionSolid =
+  | PierceSolid
+  | { Pyramid: { base_center: Point3; radius: number; sides: number; apex: Point3 } }
+  | { Prism: { base_center: Point3; radius: number; sides: number; axis_top: Point3 } }
 
 export interface SandboxPoint { id: string; label: string; pos: Point3 }
 export interface SandboxLine { id: string; label: string; a_id: string; b_id: string }
@@ -28,6 +45,9 @@ export interface Problems {
   PointPlane: { p: Point3; plane: PlaneInput }
   TrueShape: { plane: PlaneInput; vertices: Point3[]; axis: RabattementAxis; side: RabattementSide }
   SkewDistance: { a: Point3; b: Point3; c: Point3; d: Point3 }
+  CastShadow: { subject: ShadowSubject; light: Vec3 }
+  SurfaceSection: { solid: SectionSolid; plane: PlaneInput; axis: RabattementAxis; side: RabattementSide }
+  LineSolid: { a: Point3; b: Point3; solid: PierceSolid }
   Sandbox: { points: SandboxPoint[]; lines: SandboxLine[]; planes: SandboxPlane[]; constructions: SandboxConstruction[] }
 }
 export type ProblemType = keyof Problems
@@ -81,6 +101,7 @@ export type PrimRole =
   | "GroundLine" | "RefPlane" | "Given" | "PlanProj" | "ElevProj" | "Spatial"
   | "Trace" | "Projector" | "Recall" | "Auxiliary" | "Result" | "TrueLength"
   | "Rabattement" | "Arc" | "RightAngle"
+  | "Shadow" | "LightRay" | "SolidWire" | "SectionCurve"
 export type StrokeStyle = "Solid" | "Dashed" | "Dotted"
 interface Primitive { id: string; step_id: string; role: PrimRole }
 export type RenderPrimitive =

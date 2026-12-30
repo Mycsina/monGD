@@ -58,6 +58,9 @@ h2 { font: 600 1.17rem/1.25 var(--serif); letter-spacing: -.025em }
 .workbench-heading { padding: 1.15rem clamp(1rem, 2.5vw, 2.4rem); display: flex; align-items: end; justify-content: space-between; gap: .75rem; background: var(--surface); border-bottom: 1px solid var(--border) }
 .caption { color: var(--accent); font-size: .69rem; letter-spacing: .13em; text-transform: uppercase; font-weight: 720 }
 .sheet-tools button { font-size: .8rem }
+.plane-opacity { display: flex; align-items: center; gap: .45rem; min-height: 34px; padding: 0 .65rem; border: 1px solid var(--border); border-radius: 999px; font-size: .8rem; color: var(--muted) }
+.plane-opacity input { width: 4.2rem }
+.plane-opacity output { font-size: .73rem; min-width: 4ch }
 .stage { position: relative; flex: 1; min-height: clamp(24rem, 56vh, 60rem); display: flex; isolation: isolate; overflow: hidden }
 .pane { position: relative; flex: 1; min-width: 0 }
 .pane + .pane { border-left: 1px solid var(--border) }
@@ -107,7 +110,8 @@ legend { font-size: .8rem; font-weight: 650; color: var(--muted); padding: 0 .27
 .steps { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .25rem }
 .steps button { display: grid; grid-template-columns: 2ch 1fr; gap: .5rem; width: 100%; text-align: left; white-space: normal; border-color: transparent; padding: .4rem; font-size: .82rem }
 .steps button > span:first-child { font: .76rem var(--mono); color: var(--accent) }
-.steps p { margin: .15rem 0 .4rem 2rem; font-size: .79rem; color: var(--muted) }
+.step-detail { margin: .3rem .4rem .55rem 2rem; font-size: .83rem; overflow-wrap: anywhere }
+.step-computed { color: #0e655f; font-size: .78rem; margin-top: .2rem }
 .steps .future { color: var(--muted) }
 dialog { width: min(32rem, calc(100% - 2rem)); border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--ink) }
 dialog::backdrop { background: #2027334d }
@@ -128,8 +132,8 @@ dialog button { justify-self: end }
   .toolbar-controls { order: 2; flex-basis: 100%; display: grid; grid-template-columns: 1fr 1fr }
   .tool-field:has(#preset) { min-width: 0 }
   .history { margin-left: auto }
-  .workbench-heading { align-items: start }
-  .sheet-tools { flex-direction: column; align-items: stretch }
+  .workbench-heading { align-items: start; flex-wrap: wrap }
+  .sheet-tools { flex-wrap: wrap }
   .stage:has(#space-pane:not([hidden])) { flex-direction: column; min-height: 73vh }
   .pane + .pane { border-left: 0; border-top: 1px solid var(--border) }
   .stage:has(#space-pane:not([hidden])) .cameras { top: calc(50% + .8rem) }

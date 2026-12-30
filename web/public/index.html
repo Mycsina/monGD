@@ -41,6 +41,11 @@
         <div class="sheet-tools" role="group" aria-label="Drawing overlays">
           <button type="button" id="grid" title="Toggle grid (G)">Grid</button>
           <button type="button" id="projectors" title="Toggle projectors (P)">Projectors</button>
+          <label class="plane-opacity" for="plane-opacity">
+            <span>Planes</span>
+            <input id="plane-opacity" type="range" min="0" max="100" step="1" value="35" aria-label="Plane opacity" aria-valuetext="35%">
+            <output id="plane-opacity-value" for="plane-opacity" aria-hidden="true">35%</output>
+          </label>
         </div>
       </header>
       <div id="stage" class="stage">
