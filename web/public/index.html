@@ -4,12 +4,33 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#FAF9F5">
-  <meta name="description" content="An interactive Monge projection drafting studio.">
-  <title>monGD — Monge Projection Studio</title>
+  <meta name="description" content="Learn descriptive geometry in monGD, a free interactive Monge projection studio. Draw in plan and elevation, then unfold the sheet to see the construction in space.">
+  <meta name="robots" content="index,follow,max-image-preview:large">
+  <title>monGD — Interactive Monge Projection Studio</title>
+  <link rel="canonical" href="https://mongd.mycsina.xyz/">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="monGD">
+  <meta property="og:url" content="https://mongd.mycsina.xyz/">
+  <meta property="og:title" content="monGD — Interactive Monge Projection Studio">
+  <meta property="og:description" content="Learn descriptive geometry in monGD, a free interactive Monge projection studio. Draw in plan and elevation, then unfold the sheet to see the construction in space.">
+  <meta property="og:image" content="https://mongd.mycsina.xyz/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Monge projection drawing with plan and elevation aligned across a ground line">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="monGD — Interactive Monge Projection Studio">
+  <meta name="twitter:description" content="Learn descriptive geometry in monGD, a free interactive Monge projection studio. Draw in plan and elevation, then unfold the sheet to see the construction in space.">
+  <meta name="twitter:image" content="https://mongd.mycsina.xyz/og-card.png">
+  <meta name="twitter:image:alt" content="Monge projection drawing with plan and elevation aligned across a ground line">
+  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebApplication","@id":"https://mongd.mycsina.xyz/#studio","name":"monGD","url":"https://mongd.mycsina.xyz/","description":"Learn descriptive geometry in monGD, a free interactive Monge projection studio. Draw in plan and elevation, then unfold the sheet to see the construction in space.","applicationCategory":"EducationalApplication","operatingSystem":"Web browser","isAccessibleForFree":true,"browserRequirements":"JavaScript and WebAssembly","offers":{"@type":"Offer","price":0,"priceCurrency":"USD"}},{"@type":"SoftwareSourceCode","name":"monGD","codeRepository":"https://github.com/Mycsina/monGD","programmingLanguage":["Blood","WebAssembly","TypeScript"],"targetProduct":{"@id":"https://mongd.mycsina.xyz/#studio"}}]}</script>
   <link rel="stylesheet" href="/styles.css">
   <script type="module" src="/dist/main.js"></script>
 </head>
-<body>
+<body data-preset="four-quadrant">
   <header class="toolbar">
     <a class="wordmark" href="/" aria-label="monGD home">mon<span>GD</span></a>
     <div class="toolbar-controls">
@@ -35,8 +56,8 @@
     <section class="workbench" aria-label="Drawing and timeline">
       <header class="workbench-heading">
         <div>
-          <p id="category" class="caption"></p>
-          <h1 id="exercise-name">Monge Projection Studio</h1>
+          <p id="category" class="caption">Line Study</p>
+          <h1 id="exercise-name">Four-Quadrant Line</h1>
         </div>
         <div class="sheet-tools" role="group" aria-label="Drawing overlays">
           <button type="button" id="grid" title="Toggle grid (G)">Grid</button>
@@ -63,6 +84,7 @@
         </div>
         <div id="toast" class="toast" role="status" hidden></div>
         <p id="drag-hint" class="drag-hint"></p>
+        <noscript><div class="stage-note"><p>The drafting canvas requires JavaScript. <a href="/exercises/">Browse the curriculum</a> to read the construction methods.</p></div></noscript>
       </div>
       <section class="timeline" aria-label="Fold and construction timeline">
         <div class="transport">
@@ -97,7 +119,7 @@
         <summary>Inspector</summary>
         <section>
           <h2>Parameters</h2>
-          <p id="description" class="description"></p>
+          <p id="description" class="description">Follow a line through the reference planes and read its traces, visibility, and true length.</p>
           <div id="parameters"></div>
         </section>
         <section aria-labelledby="measure-heading">
@@ -108,6 +130,15 @@
           <h2 id="steps-heading">Construction Steps</h2>
           <ol id="steps" class="steps"></ol>
         </section>
+        <details id="exercise-guide" class="exercise-guide">
+          <summary>Exercise guide</summary>
+          <div id="exercise-guide-content"><p>The coordinates of A and B determine one spatial line and its plan and elevation. Intersect the elevation with the ground line to locate the horizontal trace and transfer it to plan, then reverse the procedure for the frontal trace. Drag an endpoint and unfold the sheet to see how the signs of depth and height determine the quadrants.</p>
+          <h3>Related exercises</h3>
+          <ul><li><a href="/exercises/first-quadrant/">First-Quadrant Oblique</a></li><li><a href="/exercises/frontal-line/">Frontal Line (Parallel to Π₂)</a></li><li><a href="/exercises/piercing/">Piercing an Oblique Plane</a></li></ul>
+          <p><a href="/topics/line-traces-true-length/">Line Study</a></p>
+          <p><a href="/exercises/">Browse all 28 exercises</a></p>
+          <nav class="language-nav" aria-label="Language guides"><a href="/es/" hreflang="es">ES</a> · <a href="/pt/" hreflang="pt">PT</a> · <a href="/fr/" hreflang="fr">FR</a> · <a href="/de/" hreflang="de">DE</a></nav></div>
+        </details>
       </details>
     </aside>
   </main>

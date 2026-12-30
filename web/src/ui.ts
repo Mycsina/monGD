@@ -1,4 +1,5 @@
 import { categories, implicit, mongeLight, piercingSolids, point, presets, sectionSolids, shadowSubjects } from "./presets"
+import { content, exercisePath, homeDescription, homeTitle, site, topicPath, topics } from "../seo/content"
 import type { StudioState } from "./state"
 import { problemType, type Measurement, type PlaneInput, type Point3, type ProblemSpec, type Problems,
   type SandboxOp, type SectionSolid, type ShadowSubject } from "./types"
@@ -12,6 +13,51 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, text = "") {
   const node = document.createElement(tag)
   node.textContent = text
   return node
+}
+
+function link(text: string, href: string) {
+  const anchor = element("a", text)
+  anchor.href = href
+  return anchor
+}
+
+export function updateExerciseGuide(id: string, isHome: boolean) {
+  const exercise = content[id]
+  const preset = presets.find(candidate => candidate.id === id)!
+  const kind = problemType(preset.problem)
+  const title = isHome ? homeTitle : exercise.title
+  const description = isHome ? homeDescription : exercise.description
+  const canonical = site + (isHome ? "/" : exercisePath(id))
+  document.title = title
+  document.querySelector<HTMLLinkElement>('link[rel="canonical"]')?.setAttribute("href", canonical)
+  for (const [selector, value] of [
+    ['name="description"', description], ['property="og:description"', description],
+    ['name="twitter:description"', description], ['property="og:url"', canonical],
+    ['property="og:title"', title], ['name="twitter:title"', title],
+  ]) document.querySelector(`meta[${selector}]`)?.setAttribute("content", value)
+
+  const guide = document.getElementById("exercise-guide-content")
+  if (!guide || guide.dataset.preset === id) return
+  guide.dataset.preset = id
+  const related = element("ul")
+  for (const relatedId of exercise.related) {
+    const item = element("li")
+    item.append(link(presets.find(candidate => candidate.id === relatedId)!.name, exercisePath(relatedId)))
+    related.append(item)
+  }
+  const topic = element("p")
+  topic.append(link(categories[kind].name, topicPath(topics[kind].slug)))
+  const browse = element("p")
+  browse.append(link(`Browse all ${presets.length} exercises`, "/exercises/"))
+  const languages = element("nav")
+  languages.setAttribute("aria-label", "Language guides")
+  for (const lang of ["es", "pt", "fr", "de"]) {
+    if (languages.childNodes.length) languages.append(" · ")
+    const anchor = link(lang.toUpperCase(), `/${lang}/`)
+    anchor.hreflang = lang
+    languages.append(anchor)
+  }
+  guide.replaceChildren(element("p", exercise.explanation), element("h3", "Related exercises"), related, topic, browse, languages)
 }
 
 function button(label: string, click: () => void) {

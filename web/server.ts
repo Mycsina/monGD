@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import { join, extname } from "node:path";
 
 const PORT = Number(process.env.PORT ?? 4173);
@@ -9,8 +10,12 @@ const MIME_TYPES: Record<string, string> = {
   ".mjs": "application/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+  ".xml": "application/xml; charset=utf-8",
   ".wasm": "application/wasm",
   ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
   ".png": "image/png",
   ".map": "application/json; charset=utf-8",
 };
@@ -21,13 +26,21 @@ const server = Bun.serve({
   async fetch(req) {
     const url = new URL(req.url);
     let pathname = decodeURIComponent(url.pathname);
-    if (pathname === "/") {
-      pathname = "/index.html";
-    }
     if (pathname.includes("..")) {
       return new Response("Bad Request", { status: 400 });
     }
-    const filePath = join(PUBLIC_DIR, pathname);
+    let filePath = join(PUBLIC_DIR, pathname);
+    try {
+      const info = statSync(filePath);
+      if (info.isDirectory()) {
+        if (!pathname.endsWith("/")) {
+          return new Response(null, { status: 301, headers: { Location: pathname + "/" + url.search } });
+        }
+        filePath = join(filePath, "index.html");
+      }
+    } catch {
+      return new Response("Not Found", { status: 404 });
+    }
     const file = Bun.file(filePath);
     if (!(await file.exists())) {
       return new Response("Not Found", { status: 404 });

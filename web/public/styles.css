@@ -113,6 +113,40 @@ legend { font-size: .8rem; font-weight: 650; color: var(--muted); padding: 0 .27
 .step-detail { margin: .3rem .4rem .55rem 2rem; font-size: .83rem; overflow-wrap: anywhere }
 .step-computed { color: #0e655f; font-size: .78rem; margin-top: .2rem }
 .steps .future { color: var(--muted) }
+.exercise-guide { margin-top: .85rem; padding-top: .65rem; border-top: 1px solid var(--border); font-size: .82rem; color: var(--muted) }
+.exercise-guide summary { cursor: pointer; font-weight: 600; color: var(--ink); font-size: .74rem; letter-spacing: .06em; text-transform: uppercase }
+.exercise-guide p { margin: .5rem 0; line-height: 1.5; color: var(--ink) }
+.exercise-guide ul { margin: .35rem 0 .5rem; padding-left: 1.1rem; display: grid; gap: .2rem }
+.exercise-guide a { color: var(--elev); text-decoration: none }
+.exercise-guide a:hover { text-decoration: underline }
+.guide-links { display: flex; flex-wrap: wrap; gap: .45rem .8rem; margin-top: .5rem; font-size: .78rem }
+.noscript-note { position: absolute; inset: 1rem; padding: 1rem; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow: auto }
+body.editorial { display: block; min-height: 100vh; background: var(--paper); color: var(--ink) }
+.editorial-header { display: flex; align-items: center; justify-content: space-between; padding: .9rem 1.5rem; border-bottom: 1px solid var(--border); background: var(--surface) }
+.editorial-header > a:last-child { padding: .42rem .85rem; border-radius: 6px; background: var(--ink); color: #fff; text-decoration: none; font-size: .84rem; font-weight: 500 }
+.editorial-sheet { max-width: 66rem; margin: 0 auto; padding: 2rem 1.5rem 3rem }
+.editorial-sheet h1 { font-family: var(--serif); font-size: clamp(1.7rem, 3vw, 2.35rem); font-weight: 400; margin: 0 0 .8rem }
+.editorial-intro { font-size: 1rem; line-height: 1.65; color: var(--muted); max-width: 48rem; margin: 0 0 1.8rem }
+.editorial-intro p { margin: 0 0 .8rem }
+.curriculum-heading { font-family: var(--serif); font-size: 1.4rem; font-weight: 400; margin: 1.8rem 0 1rem }
+.curriculum-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); gap: 1.15rem }
+.curriculum-family { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.1rem 1.2rem }
+.curriculum-family h2, .curriculum-family h3 { margin: 0 0 .7rem; font-size: 1rem; font-weight: 600 }
+.curriculum-family h2 a, .curriculum-family h3 a { color: var(--ink); text-decoration: none }
+.curriculum-family h2 a:hover { color: var(--accent) }
+.curriculum-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .65rem }
+.curriculum-list li a { color: var(--elev); font-weight: 500; text-decoration: none; font-size: .9rem }
+.curriculum-list li a:hover { text-decoration: underline }
+.curriculum-list li p { margin: .2rem 0 0; font-size: .81rem; line-height: 1.45; color: var(--muted) }
+.curriculum-family > a { display: inline-block; margin-top: .75rem; font-size: .8rem; color: var(--accent); text-decoration: none; font-weight: 500 }
+.related-topics { margin-top: 2rem; padding-top: 1.25rem; border-top: 1px solid var(--border) }
+.related-topics h2 { font-size: .85rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 .6rem }
+.related-topics ul { list-style: none; padding: 0; margin: 0 0 1rem; display: flex; flex-wrap: wrap; gap: .45rem }
+.related-topics li a { display: inline-block; padding: .28rem .6rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--ink); text-decoration: none; font-size: .82rem }
+.related-topics li a:hover { border-color: var(--accent); color: var(--accent) }
+.editorial-footer { max-width: 66rem; margin: 0 auto; padding: 1.2rem 1.5rem 2.5rem; border-top: 1px solid var(--border); font-size: .84rem; color: var(--muted) }
+.language-nav a { color: var(--ink); text-decoration: none; font-weight: 500 }
+.language-nav a:hover { color: var(--accent) }
 dialog { width: min(32rem, calc(100% - 2rem)); border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--ink) }
 dialog::backdrop { background: #2027334d }
 dialog form { display: grid; gap: .6rem }

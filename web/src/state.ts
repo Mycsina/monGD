@@ -31,6 +31,13 @@ export function serializeURL(state: ShareState): string {
   return "#exercise=" + encodeURIComponent(JSON.stringify(state))
 }
 
+export function isUnmodifiedPreset(state: ShareState): boolean {
+  const preset = presets.find(candidate => candidate.id === state.preset)
+  return preset !== undefined && JSON.stringify(state.problem) === JSON.stringify(preset.problem)
+    && state.visibilityMode === "OpaquePlanes" && state.view === "morph" && state.grid && state.projectors
+    && state.planeOpacity === DEFAULT_PLANE_OPACITY && state.fold === 0 && state.rabattement === 0 && state.step === "all"
+}
+
 export function deserializeURL(hash: string): ShareState | null {
   if (!hash.startsWith("#exercise=")) return null
   try {
@@ -113,7 +120,14 @@ export class StudioState {
     return true
   }
 
-  initialize(saved: ShareState | null) {
+  initialize(saved: ShareState | null, initialPreset?: string) {
+    this.past = []
+    this.future = []
+    this.dragStart = null
+    this.selected = this.hovered = this.ghost = null
+    this.view = "morph"
+    this.grid = this.projectors = true
+    this.opacity = DEFAULT_PLANE_OPACITY
     if (saved && this.apply({ preset: saved.preset, problem: saved.problem, visibilityMode: saved.visibilityMode })) {
       this.view = saved.view
       this.grid = saved.grid
@@ -122,7 +136,8 @@ export class StudioState {
       return true
     }
     const error = saved ? this.error : null
-    this.apply(this.exercise)
+    const preset = presets.find(candidate => candidate.id === initialPreset) ?? presets[0]
+    this.apply({ preset: preset.id, problem: structuredClone(preset.problem), visibilityMode: "OpaquePlanes" })
     if (error && !this.error) this.error = error
     return false
   }

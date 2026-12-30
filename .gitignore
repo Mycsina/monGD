@@ -8,5 +8,14 @@
 *.obj
 web/node_modules/
 web/public/dist/
+web/public/exercises/
+web/public/topics/
+web/public/es/
+web/public/pt/
+web/public/fr/
+web/public/de/
+web/public/robots.txt
+web/public/sitemap.xml
+web/public/llms.txt
 .tmp-e2e-shots/
 .DS_Store

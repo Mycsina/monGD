@@ -1,10 +1,11 @@
 import { CanvasInteraction } from "./interaction"
-import { categories } from "./presets"
+import { exercisePath } from "../seo/content"
+import { categories, presets } from "./presets"
 import { DraftRenderer, type DrawOptions } from "./renderer"
-import { deserializeURL, serializeURL, StudioState, type ShareState, type ViewMode } from "./state"
+import { deserializeURL, isUnmodifiedPreset, serializeURL, StudioState, type ShareState, type ViewMode } from "./state"
 import { Timeline, type ActiveStep } from "./timeline"
 import type { ProblemType, VisibilityMode } from "./types"
-import { byId, StudioUI } from "./ui"
+import { byId, StudioUI, updateExerciseGuide } from "./ui"
 import { MonGDWasm } from "./wasm"
 
 const editLimit = 0.08
@@ -17,6 +18,12 @@ function showStartupError(message: string) {
 }
 
 function start(wasm: MonGDWasm) {
+  const entryPreset = document.body.dataset.preset
+  const defaultPreset = categories.LineStudy.defaultPreset
+  const webProtocol = location.protocol === "https:" || location.protocol === "http:"
+  let lastAddress = location.href
+  let presentedPreset = ""
+  let presentedAsHome = false
   let ready = false
   let frame = 0
   let renderError: StudioState["error"] = null
@@ -61,6 +68,13 @@ function start(wasm: MonGDWasm) {
     const { edit } = epureMode()
     if (epureInteraction.adding && (!edit || state.kind !== "Sandbox")) epureInteraction.cancel()
     ui.refresh()
+    const id = state.exercise.preset
+    const isHome = location.pathname === "/" && id === defaultPreset
+    if (presentedPreset !== id || presentedAsHome !== isHome) {
+      updateExerciseGuide(id, isHome)
+      presentedPreset = id
+      presentedAsHome = isHome
+    }
     byId("drag-hint").textContent = epureInteraction.adding
       ? epureInteraction.placement ? "Click the elevation to set the height" : "Click the plan to set the point"
       : edit ? "Drag a projection point to edit · Alt disables snapping" : "Drag to orbit · Scroll to zoom"
@@ -114,11 +128,21 @@ function start(wasm: MonGDWasm) {
     requestDraw()
   }
 
-  function setPreset(id: string) {
+  function loadPreset(id: string) {
     cancelInteractions()
     if (!state.loadPreset(id)) return false
     timeline.setStep("all")
     timeline.setRabattement(0)
+    return true
+  }
+
+  function setPreset(id: string) {
+    if (!loadPreset(id)) return false
+    const path = exercisePath(id)
+    if (webProtocol && (location.pathname !== path || location.search || location.hash)) {
+      history.pushState({ preset: id }, "", path)
+      lastAddress = location.href
+    }
     return true
   }
 
@@ -128,19 +152,28 @@ function start(wasm: MonGDWasm) {
   }
 
   function reset() {
-    if (!setPreset(state.exercise.preset)) return
+    if (!loadPreset(state.exercise.preset)) return
     timeline.setFold(0)
     fit()
   }
 
-  function restoreView(saved: ShareState) {
-    state.view = saved.view
-    state.grid = saved.grid
-    state.projectors = saved.projectors
-    state.setPlaneOpacity(saved.planeOpacity)
-    timeline.setFold(saved.fold)
-    timeline.setRabattement(saved.rabattement)
-    timeline.setStep(saved.step)
+  function restoreLocation(bodyPreset: string | undefined) {
+    const saved = deserializeURL(location.hash)
+    const queryPreset = new URLSearchParams(location.search).get("preset")
+    const initialPreset = [queryPreset, bodyPreset].find(id => presets.some(preset => preset.id === id)) ?? defaultPreset
+    const restored = state.initialize(saved, initialPreset) ? saved : null
+    syncSteps()
+    timeline.setFold(restored?.fold ?? 0)
+    timeline.setRabattement(restored?.rabattement ?? 0)
+    timeline.setStep(restored?.step ?? "all")
+  }
+
+  function navigate() {
+    if (lastAddress === location.href) return
+    lastAddress = location.href
+    cancelInteractions()
+    const pathPreset = presets.find(preset => exercisePath(preset.id) === location.pathname)?.id
+    restoreLocation(location.pathname === "/" ? defaultPreset : pathPreset ?? entryPreset)
   }
 
   function fold(action: () => void) {
@@ -202,8 +235,9 @@ function start(wasm: MonGDWasm) {
 
   const shareDialog = byId<HTMLDialogElement>("share-dialog")
   click("share", () => {
-    const url = new URL(location.href)
-    url.hash = serializeURL(state.share(timeline.foldProgress, timeline.rabattementProgress, timeline.activeStepIndex))
+    const share = state.share(timeline.foldProgress, timeline.rabattementProgress, timeline.activeStepIndex)
+    const url = new URL(webProtocol ? exercisePath(share.preset) : location.pathname, location.href)
+    if (!webProtocol || !isUnmodifiedPreset(share)) url.hash = serializeURL(share)
     const input = byId<HTMLInputElement>("share-link")
     input.value = url.href
     shareDialog.showModal()
@@ -254,12 +288,8 @@ function start(wasm: MonGDWasm) {
   const resize = new ResizeObserver(requestDraw)
   resize.observe(byId("stage"))
   window.addEventListener("resize", requestDraw)
-  window.addEventListener("hashchange", () => {
-    const saved = deserializeURL(location.hash)
-    if (!saved) return
-    cancelInteractions()
-    if (state.change({ preset: saved.preset, problem: saved.problem, visibilityMode: saved.visibilityMode })) restoreView(saved)
-  })
+  window.addEventListener("hashchange", navigate)
+  window.addEventListener("popstate", navigate)
   window.addEventListener("beforeunload", () => {
     ready = false
     cancelAnimationFrame(frame)
@@ -311,11 +341,7 @@ function start(wasm: MonGDWasm) {
   }
   Object.defineProperty(window, "__MONGD_DEBUG__", { value: Object.freeze(debug) })
 
-  const saved = deserializeURL(location.hash)
-  const restored = state.initialize(saved)
-  syncSteps()
-  if (saved && restored) restoreView(saved)
-  requestDraw()
+  restoreLocation(entryPreset)
 }
 
 async function initialize() {

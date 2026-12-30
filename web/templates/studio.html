@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#FAF9F5">
+  <meta name="description" content="{{DESCRIPTION}}">
+  <meta name="robots" content="index,follow,max-image-preview:large">
+  <title>{{TITLE}}</title>
+  <link rel="canonical" href="{{CANONICAL}}">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="monGD">
+  <meta property="og:url" content="{{CANONICAL}}">
+  <meta property="og:title" content="{{OG_TITLE}}">
+  <meta property="og:description" content="{{OG_DESCRIPTION}}">
+  <meta property="og:image" content="https://mongd.mycsina.xyz/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Monge projection drawing with plan and elevation aligned across a ground line">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="{{OG_TITLE}}">
+  <meta name="twitter:description" content="{{OG_DESCRIPTION}}">
+  <meta name="twitter:image" content="https://mongd.mycsina.xyz/og-card.png">
+  <meta name="twitter:image:alt" content="Monge projection drawing with plan and elevation aligned across a ground line">
+  <script type="application/ld+json">{{JSON_LD}}</script>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/dist/main.js"></script>
+</head>
+<body data-preset="{{PRESET_ID}}">
+  <header class="toolbar">
+    <a class="wordmark" href="/" aria-label="monGD home">mon<span>GD</span></a>
+    <div class="toolbar-controls">
+      <label class="tool-field">Problem<select id="problem"></select></label>
+      <label class="tool-field">Preset<select id="preset"></select></label>
+      <div class="tool-field">View
+        <div class="segmented" role="group" aria-label="View mode">
+          <button type="button" data-view="2d">2D</button><button type="button" data-view="split">Split</button><button type="button" data-view="morph">Morph</button>
+        </div>
+      </div>
+      <label class="tool-field">Visibility
+        <select id="visibility"><option value="OpaquePlanes">Opaque Π₁/Π₂</option><option value="FirstQuadrantOnly">Q-I Only</option><option value="AllSolid">All Solid</option></select>
+      </label>
+    </div>
+    <div class="history" role="group" aria-label="Exercise actions">
+      <button id="undo" type="button" title="Undo (Ctrl/⌘ Z)" aria-label="Undo">↶</button>
+      <button id="redo" type="button" title="Redo (Ctrl/⌘ Shift Z)" aria-label="Redo">↷</button>
+      <button id="reset" type="button">Reset</button>
+      <button id="share" type="button" class="share">Share URL</button>
+    </div>
+  </header>
+  <main class="workspace">
+    <section class="workbench" aria-label="Drawing and timeline">
+      <header class="workbench-heading">
+        <div>
+          <p id="category" class="caption">{{CATEGORY_NAME}}</p>
+          <h1 id="exercise-name">{{EXERCISE_NAME}}</h1>
+        </div>
+        <div class="sheet-tools" role="group" aria-label="Drawing overlays">
+          <button type="button" id="grid" title="Toggle grid (G)">Grid</button>
+          <button type="button" id="projectors" title="Toggle projectors (P)">Projectors</button>
+          <label class="plane-opacity" for="plane-opacity">
+            <span>Planes</span>
+            <input id="plane-opacity" type="range" min="0" max="100" step="1" value="35" aria-label="Plane opacity" aria-valuetext="35%">
+            <output id="plane-opacity-value" for="plane-opacity" aria-hidden="true">35%</output>
+          </label>
+        </div>
+      </header>
+      <div id="stage" class="stage">
+        <div class="pane">
+          <canvas id="epure" tabindex="0" aria-label="Monge drawing canvas"></canvas>
+          <span id="sheet-badge" class="pane-badge"></span>
+        </div>
+        <div id="space-pane" class="pane" hidden>
+          <canvas id="space" tabindex="0" aria-label="Spatial view canvas"></canvas>
+          <span class="pane-badge">90° Dihedral</span>
+        </div>
+        <div id="cameras" class="cameras segmented" role="group" aria-label="Camera presets" hidden>
+          <button type="button" data-camera="Épure">Épure</button><button type="button" data-camera="Isometric">Isometric</button>
+          <button type="button" data-camera="Top">Top</button><button type="button" data-camera="Front">Front</button>
+        </div>
+        <div id="toast" class="toast" role="status" hidden></div>
+        <p id="drag-hint" class="drag-hint"></p>
+        <noscript>{{NOSCRIPT_HTML}}</noscript>
+      </div>
+      <section class="timeline" aria-label="Fold and construction timeline">
+        <div class="transport">
+          <div class="segmented playback" role="group" aria-label="Fold playback">
+            <button type="button" id="fold-back" title="Fold to Épure" aria-label="Fold to Épure">◀</button>
+            <button type="button" id="play" title="Play or pause (Space)" aria-label="Play fold">▶</button>
+            <button type="button" id="fold-forward" title="Fold to Space" aria-label="Fold to Space">▶|</button>
+          </div>
+          <label class="range-control"><span>Épure</span><input id="fold" type="range" min="0" max="1" step="0.001" value="0" aria-label="Fold from Épure to Space"><span>Space</span></label>
+          <output id="angle" for="fold">0°</output>
+        </div>
+        <div id="rabattement-row" class="transport rabattement" hidden>
+          <label class="range-control" for="rabattement"><span>Rabattement Fold</span><input id="rabattement" type="range" min="0" max="1" step="0.001" value="0"><output id="rabattement-value" for="rabattement">0%</output></label>
+        </div>
+        <div class="step-transport">
+          <span id="step-status">All steps</span>
+          <div class="segmented" role="group" aria-label="Construction playback">
+            <button type="button" id="step-back" aria-label="Previous construction step">‹</button>
+            <button type="button" id="step-play" aria-label="Play construction steps">▶</button>
+            <button type="button" id="step-forward" aria-label="Next construction step">›</button>
+            <button type="button" id="step-all">All</button>
+          </div>
+        </div>
+      </section>
+      <footer class="sheet-footer">
+        <span><i class="swatch plan"></i>Plan A′</span><span><i class="swatch elevation"></i>Elevation A″</span><span><i class="swatch result"></i>Result</span>
+        <span class="shortcuts"><kbd>F</kbd> Fold <kbd>R</kbd> Fit <kbd>←</kbd><kbd>→</kbd> Steps</span>
+      </footer>
+    </section>
+    <aside class="inspector" aria-label="Exercise inspector">
+      <details id="inspector" open>
+        <summary>Inspector</summary>
+        <section>
+          <h2>Parameters</h2>
+          <p id="description" class="description">{{EXERCISE_DESCRIPTION}}</p>
+          <div id="parameters"></div>
+        </section>
+        <section aria-labelledby="measure-heading">
+          <h2 id="measure-heading">Measurements &amp; Result</h2>
+          <div id="measurements"></div>
+        </section>
+        <section aria-labelledby="steps-heading">
+          <h2 id="steps-heading">Construction Steps</h2>
+          <ol id="steps" class="steps"></ol>
+        </section>
+        <details id="exercise-guide" class="exercise-guide">
+          <summary>Exercise guide</summary>
+          <div id="exercise-guide-content">{{GUIDE_HTML}}</div>
+        </details>
+      </details>
+    </aside>
+  </main>
+  <dialog id="share-dialog">
+    <form method="dialog">
+      <h2>Share this exercise</h2>
+      <label for="share-link">Exercise URL</label>
+      <input id="share-link" type="url" readonly>
+      <button type="submit">Done</button>
+    </form>
+  </dialog>
+</body>
+</html>

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "build:wasm": "../scripts/build-wasm.sh public/mongd.wasm",
-    "build:js": "bun build src/main.ts --outdir public/dist --target browser --sourcemap=external",
+    "build:js": "bun build src/main.ts --outdir public/dist --target browser --sourcemap=external && bun run scripts/gen-seo.ts",
     "build": "bun run build:wasm && bun run build:js",
     "serve": "bun run server.ts",
     "test": "bun test"
