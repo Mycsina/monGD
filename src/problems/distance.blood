@@ -14,21 +14,23 @@ priv fn emit_point_plane_distance(id: str, step: str, p: Point3, plane: Plane3, 
     measure("${id}.x", step, "Fₓ", foot.x, "")
     measure("${id}.y", step, "Fᵧ", foot.y, "")
     measure("${id}.z", step, "F_z", foot.z, "")
-    "d(P, α) = ${format_f64_2(distance)}."
+    "F = ${format_point(foot)}, signed distance ${clean_number(signed)}, d(P, α) = ${clean_number(distance)}."
 }
 
 pub fn solve_point_plane(p: Point3, plane_input: PlaneInput, extent: f64, mode: VisibilityMode) -> () needs { Tolerance, Construction } fails { GeomError } {
     validate_finite_point(p, "p")?
     let plane = Plane3.from_input(plane_input)?
-    scene_step("given", 1, .Given, "Given point P and plane α", "Draw P′ and P″ with the traces of α.")
+    scene_step("given", 1, .Given, "Given point P and plane α", "P = ${format_point(p)}. α is ${format_plane(plane)}.")
     given_point("p", "given", "P", p)
     emit_plane_traces_and_handles("plane", "α", plane_input, plane, extent, "given")
-    scene_step("normal", 2, .Perpendicular, "Normal line n through P", "The normal projects perpendicular to each finite trace when its projection has direction.")
+    scene_step("normal", 2, .Perpendicular, "Normal line n through P", "n passes through ${format_point(p)} with direction ${format_vector(plane.normal.as_vec())}.")
     emit_monge_line_clipped("n", "normal", Line3 { origin: p, dir: plane.normal }, extent, mode, .Auxiliary, 1.8)
-    scene_step("foot", 3, .Intersect, "Perpendicular foot F = n ∩ α", "Locate the point where n pierces α.")
     let result = emit_point_plane_distance("pf", "foot", p, plane, extent)
-    scene_step("length", 4, .Measure, "True length of PF", "Use the plan length of PF and its elevation difference.")
+    scene_step("foot", 3, .Intersect, "Perpendicular foot F = n ∩ α", result)
     let (foot, signed) = project_point_onto_plane(p, plane)
+    let delta = point_sub(foot, p)
+    let plan = vec_norm(Vec3 { x: delta.x, y: delta.y, z: 0.0 })
+    scene_step("length", 4, .Measure, "True length of PF", "Plan leg ${clean_number(plan)}, elevation difference ${clean_number(std.f64.abs(delta.z))}, true length ${clean_number(std.f64.abs(signed))}.")
     if std.f64.abs(signed) > Tolerance.pos_eps() {
         emit_true_length_triangle("pf.length", "length", p, foot)
     }
@@ -53,7 +55,7 @@ pub fn solve_skew_distance(a: Point3, b: Point3, c: Point3, d: Point3, extent: f
     let u = first.dir.as_vec()
     let v = second.dir.as_vec()
     let cross = vec_cross(u, v)
-    scene_step("given", 1, .Given, "Given lines r = AB and s = CD", "Use two pairs of Monge projections to define the lines.")
+    scene_step("given", 1, .Given, "Given lines r = AB and s = CD", "A = ${format_point(a)}, B = ${format_point(b)}, C = ${format_point(c)}, D = ${format_point(d)}.")
     given_point("a", "given", "A", a)
     given_point("b", "given", "B", b)
     given_point("c", "given", "C", c)
@@ -64,10 +66,10 @@ pub fn solve_skew_distance(a: Point3, b: Point3, c: Point3, d: Point3, extent: f
     if vec_norm(cross) > Tolerance.ang_eps() {
         let normal = normalize(cross)?
         let auxiliary = Plane3 { normal, d: -(normal.x * a.x + normal.y * a.y + normal.z * a.z) }
-        scene_step("auxiliary", 2, .AuxiliaryPlane, "Auxiliary plane through r parallel to s", "The cross product of the line directions is normal to the auxiliary plane.")
+        scene_step("auxiliary", 2, .AuxiliaryPlane, "Auxiliary plane through r parallel to s", "β is ${format_plane(auxiliary)}. The cross product of the unit directions is ${format_vector(cross)}.")
         emit_clipped_plane("auxiliary.sheet", "auxiliary", "β", auxiliary, extent, .Auxiliary)
-        scene_step("projection", 3, .Project, "Project s into β", "The projected line meets r at the nearest point F.")
         let (projected_c, _) = project_point_onto_plane(c, auxiliary)
+        scene_step("projection", 3, .Project, "Project s into β", "Project C to ${format_point(projected_c)} and keep direction ${format_vector(v)}.")
         emit_monge_line_clipped("projected.s", "projection", Line3 { origin: projected_c, dir: second.dir }, extent, mode, .Auxiliary, 1.6)
         if closest is .Skew { f, .. } {
             emit_hinged_point("projected.f", "projection", "F", f, .Auxiliary, 4.0)
@@ -80,21 +82,22 @@ pub fn solve_skew_distance(a: Point3, b: Point3, c: Point3, d: Point3, extent: f
     let (distance, result): (f64, str) = match closest {
         .Skew { f, g, distance, .. } => {
             emit_common_perpendicular(f, g, first, second, extent)
-            (distance, "Skew lines. The common perpendicular gives the distance.")
+            (distance, "Skew lines. F = ${format_point(f)}, G = ${format_point(g)}, |FG| = ${clean_number(distance)}.")
         },
         .Intersecting { p, .. } => {
             emit_hinged_point("i", "perpendicular", "I", p, .Result, 5.5)
-            (0.0, "Intersecting lines. The distance is zero.")
+            (0.0, "Intersecting lines. I = ${format_point(p)}, distance 0.00.")
         },
         .Parallel { distance, foot_on_cd } => {
             emit_common_perpendicular(a, foot_on_cd, first, second, extent)
-            (distance, "Parallel lines. Every perpendicular connector has the same length.")
+            (distance, "Parallel lines. F = ${format_point(a)}, G = ${format_point(foot_on_cd)}, |FG| = ${clean_number(distance)}.")
         },
         .Coincident => (0.0, "Coincident lines. The distance is zero.")
     }
     scene_step("perpendicular", 4, .Perpendicular, "Common perpendicular FG", result)
-    scene_step("result", 5, .Result, "Distance and angle between the lines", result)
+    let angle = degrees(std.f64.atan2(vec_norm(cross), std.f64.abs(vec_dot(u, v))))
+    scene_step("result", 5, .Result, "Distance and angle between the lines", "$result Angle ${clean_number(angle)}°.")
     measure("distance", "result", "True distance |FG|", distance, "")
-    measure("angle", "result", "Angle between lines", degrees(std.f64.atan2(vec_norm(cross), std.f64.abs(vec_dot(u, v)))), "deg")
+    measure("angle", "result", "Angle between lines", angle, "deg")
     Construction.set_status_summary(move result)
 }

@@ -1,0 +1,513 @@
+namespace mongd
+
+priv fn expansion_scene(problem: ProblemSpec) -> SceneGeometry fails { GeomError } {
+    require_scene(solve_request(solver_request(problem, .None)))?
+}
+
+priv fn expansion_measure(scene: SceneGeometry, id: str, expected: f64) -> () fails { GeomError } {
+    assert close(require_measurement(scene, id)?, expected)
+}
+
+priv fn expansion_vertex(v: SceneVertex) -> Point3 {
+    solver_point(v.x, v.y, v.z)
+}
+
+priv fn expansion_primitive_vertices(scene: SceneGeometry, key: str) -> Vec<u64> fails { GeomError } {
+    for prim in scene.primitives {
+        match prim {
+            .Point { id, vertex, .. } if id == key => return [vertex],
+            .Polyline { id, vertices, .. } | .Polygon { id, vertices, .. } if id == key => return vertices.clone(),
+            .Segment { id, a, b, .. } if id == key => return [a, b],
+            _ => ()
+        }
+    }
+    fail .InvalidReference { id: key.clone() }
+}
+
+priv fn expansion_section(solid: SectionSolid, plane: PlaneInput) -> SceneGeometry fails { GeomError } {
+    expansion_scene(.SurfaceSection { solid: solid.clone(), plane, axis: .HorizontalTrace, side: .Positive })?
+}
+
+priv fn expansion_plane(a: f64, b: f64, c: f64, rhs: f64) -> PlaneInput {
+    .Implicit { a, b, c, d: -rhs }
+}
+
+priv fn expansion_cone() -> SectionSolid {
+    .Cone { base_center: solver_point(0.0, 3.0, 0.0), radius: 2.5, apex: solver_point(0.0, 3.0, 5.0) }
+}
+
+priv fn expansion_cylinder() -> SectionSolid {
+    .Cylinder { base_center: solver_point(0.0, 3.0, 0.0), radius: 2.0, axis_top: solver_point(0.0, 3.0, 5.0) }
+}
+
+priv fn expansion_sphere() -> SectionSolid {
+    .Sphere { center: solver_point(0.0, 3.0, 3.0), radius: 2.0 }
+}
+
+test "cast shadows of a point include its real hit and dashed virtual extension" {
+    let light = Vec3 { x: 1.0, y: -1.0, z: -1.0 }
+    let scene = expansion_scene(.CastShadow { subject: .Point { p: solver_point(1.0, 4.0, 2.0) }, light })?
+    expansion_measure(scene, "hit.p.h.x", 3.0)?
+    expansion_measure(scene, "hit.p.h.y", 2.0)?
+    expansion_measure(scene, "hit.p.h.z", 0.0)?
+    assert require_handle(scene, "p.recall")?.enabled
+    let real = false
+    let virtual = false
+    for prim in scene.primitives {
+        if prim is .Segment { id, role, style, .. } {
+            if id == "ray.p.h.spatial" { real = role == .LightRay && style == .Solid }
+            if id == "ray.p.v.spatial" { virtual = role == .LightRay && style == .Dashed }
+        }
+    }
+    assert real && virtual
+    assert_solve_error(solve_request(solver_request(.CastShadow {
+        subject: .Point { p: solver_point(0.0, 2.0, 2.0) }, light: Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    }, .None)), "ZeroNormal")?
+}
+
+test "segment and triangle shadows fold at the exact shared LT points" {
+    let light = Vec3 { x: 1.0, y: -1.0, z: -1.0 }
+    let a = solver_point(-4.0, 5.0, 1.0)
+    let segment = expansion_scene(.CastShadow { subject: .Segment { a, b: solver_point(2.0, 1.0, 5.0) }, light })?
+    expansion_measure(segment, "shadow.lt.start", 2.0)?
+    let h = expansion_primitive_vertices(segment, "shadow.h")?
+    let v = expansion_primitive_vertices(segment, "shadow.v")?
+    assert expansion_vertex(segment.vertices[h[1]]) == solver_point(2.0, 0.0, 0.0)
+    assert expansion_vertex(segment.vertices[v[0]]) == solver_point(2.0, 0.0, 0.0)
+    assert segment.vertices[h[0]].attachment == .FoldingHorizontal
+    assert segment.vertices[v[0]].attachment == .FixedFrontal
+    let triangle = expansion_scene(.CastShadow {
+        subject: .Polygon { vertices: [a, solver_point(1.0, 4.0, 2.0), solver_point(-2.0, 1.0, 5.0)] }, light
+    })?
+    expansion_measure(triangle, "shadow.area.h", 12.0)?
+    expansion_measure(triangle, "shadow.area.v", 6.0)?
+    expansion_measure(triangle, "shadow.lt.start", 0.0)?
+    expansion_measure(triangle, "shadow.lt.end", 3.0)?
+}
+
+test "pyramid shadow gives the footprint and the frontal apex hit" {
+    let scene = expansion_scene(.CastShadow {
+        subject: .Pyramid { base_center: solver_point(-2.0, 3.0, 0.0), radius: 1.8, sides: 4, apex: solver_point(-2.0, 3.0, 5.0) },
+        light: Vec3 { x: 1.0, y: -1.0, z: -1.0 }
+    })?
+    expansion_measure(scene, "hit.apex.v.x", 1.0)?
+    expansion_measure(scene, "hit.apex.v.y", 0.0)?
+    expansion_measure(scene, "hit.apex.v.z", 2.0)?
+    assert require_measurement(scene, "shadow.area.h")? >= 2.0 * 1.8 * 1.8
+    assert require_measurement(scene, "shadow.area.v")? > 0.0
+    assert require_handle(scene, "base.plan")?.enabled
+    assert require_handle(scene, "apex.elevation")?.enabled
+    let ring = expansion_primitive_vertices(scene, "solid.base.spatial")?
+    assert point_close(expansion_vertex(scene.vertices[ring[0]]), solver_point(-0.2, 3.0, 0.0))
+    assert point_close(expansion_vertex(scene.vertices[ring[1]]), solver_point(-2.0, 4.8, 0.0))
+}
+
+priv fn independent_receiver(p: Point3, l: Vec3) -> u64 {
+    let h = if l.z != 0.0 { -p.z / l.z } else { -1.0 }
+    let v = if l.y != 0.0 { -p.y / l.y } else { -1.0 }
+    let hits_h = h >= 0.0 && p.y + h * l.y >= 0.0
+    let hits_v = v >= 0.0 && p.z + v * l.z >= 0.0
+    if hits_h && hits_v && h == v { return 3 }
+    if hits_h && (!hits_v || h < v) { return 1 }
+    if hits_v { return 2 }
+    0
+}
+
+priv fn in_shadow_x(points: [Point3], x: f64) -> bool {
+    if points.is_empty() { return false }
+    let lo = points[0].x
+    let hi = lo
+    for p in points {
+        lo = std.f64.min(lo, p.x)
+        hi = std.f64.max(hi, p.x)
+    }
+    x >= lo - 0.0000001 && x <= hi + 0.0000001
+}
+
+test "polygon and segment clipping agree with first eligible hits for all light signs" (seed: u64, mut t: std.Tape) {
+    let a = solver_point(-4.0, sample(mut t), sample(mut t))
+    let b = solver_point(6.0, sample(mut t), sample(mut t))
+    let y = 0.5 + t.pick(13).to_f64() / 4.0
+    let z = 0.5 + t.pick(13).to_f64() / 4.0
+    let ring = [a, b, solver_point(b.x + 1.0, b.y, b.z), solver_point(a.x + 1.0, a.y, a.z)]
+    provide { Tolerance.Standard(8.0) } {
+        for ly in [-y, 0.0, y] {
+            for lz in [-z, 0.0, z] {
+                let light = Vec3 { x: 0.0, y: ly, z: lz }
+                if ly == 0.0 && lz == 0.0 { continue }
+                let h = shadow_receiver(light, true)
+                let v = shadow_receiver(light, false)
+                let hp = if lz == 0.0 { [] } else { shadow_ring(ring, h) }
+                let vp = if ly == 0.0 { [] } else { shadow_ring(ring, v) }
+                let hs = if lz == 0.0 { [] } else { shadow_segment(a, b, h) }
+                let vs = if ly == 0.0 { [] } else { shadow_segment(a, b, v) }
+                for i in 1..16 {
+                    let p = point_lerp(a, b, (i.to_f64() + 0.134) / 17.0)
+                    let choice = independent_receiver(p, light)
+                    let on_h = choice == 1 || choice == 3
+                    let on_v = choice == 2 || choice == 3
+                    assert in_shadow_x(hs, p.x) == on_h
+                    assert in_shadow_x(vs, p.x) == on_v
+                    if on_h { assert in_shadow_x(hp, p.x) }
+                    if on_v { assert in_shadow_x(vp, p.x) }
+                }
+            }
+        }
+    }
+}
+
+test "upward light rejects a horizontal hit received later than the frontal hit and vice versa" {
+    provide { Tolerance.Standard(8.0) } {
+        let ring = [solver_point(0.0, -1.0, 4.0), solver_point(1.0, -1.0, 5.0), solver_point(2.0, -2.0, 6.0)]
+        let light = Vec3 { x: 0.0, y: 1.0, z: -1.0 }
+        assert shadow_ring(ring, shadow_receiver(light, true)).is_empty()
+        assert shadow_ring(ring, shadow_receiver(light, false)).len() == 3
+        let reversed = [solver_point(0.0, 4.0, -1.0), solver_point(1.0, 5.0, -1.0), solver_point(2.0, 6.0, -2.0)]
+        let light = Vec3 { x: 0.0, y: -1.0, z: 1.0 }
+        assert shadow_ring(reversed, shadow_receiver(light, false)).is_empty()
+        assert shadow_ring(reversed, shadow_receiver(light, true)).len() == 3
+    }
+}
+
+test "cone sections distinguish all conics and apex degeneracies" {
+    let cone = expansion_cone()
+    let h = expansion_section(cone, expansion_plane(0.0, 0.0, 1.0, 2.5))?
+    assert h.status_summary.starts_with("Circle")
+    assert h.rabattement.is_none()
+    let ellipse = expansion_section(cone, expansion_plane(-0.8, 0.0, 1.0, 2.4))?
+    assert ellipse.status_summary.starts_with("Ellipse")
+    assert ellipse.rabattement.is_some()
+    let parabola = expansion_section(cone, expansion_plane(-2.0, 0.0, 1.0, 2.0))?
+    assert parabola.status_summary.starts_with("Parabola")
+    assert require_measurement(parabola, "section.chord.0")? > 0.0
+    let hyperbola = expansion_section(cone, expansion_plane(-3.0, 0.0, 1.0, 1.5))?
+    assert hyperbola.status_summary.starts_with("Hyperbola")
+    assert require_measurement(hyperbola, "section.chord.0")? > 0.0
+    let generators = expansion_section(cone, expansion_plane(1.0, 0.0, 0.0, 0.0))?
+    assert generators.status_summary.starts_with("TwoGenerators")
+    expansion_measure(generators, "section.chord.0", 5.0)?
+    let tangent = expansion_section(cone, expansion_plane(2.0, 0.0, 1.0, 5.0))?
+    assert tangent.status_summary.starts_with("TangentGenerator")
+    expansion_measure(tangent, "section.length", std.f64.sqrt(31.25))?
+    let apex = expansion_section(cone, expansion_plane(0.0, 0.0, 1.0, 5.0))?
+    assert apex.status_summary.starts_with("ApexPoint")
+    expansion_measure(apex, "section.point.z", 5.0)?
+    let miss = expansion_section(cone, expansion_plane(0.0, 0.0, 1.0, 6.0))?
+    assert miss.status_summary.starts_with("NoIntersection")
+}
+
+test "cylinder cuts include both caps and all axis-parallel cases" {
+    let cylinder = expansion_cylinder()
+    let circle = expansion_section(cylinder, expansion_plane(0.0, 0.0, 1.0, 1.0))?
+    assert circle.status_summary.starts_with("Circle")
+    let oblique = expansion_section(cylinder, expansion_plane(-3.0, 0.0, 1.0, 2.5))?
+    assert oblique.status_summary.starts_with("Ellipse")
+    let cap_chord = 2.0 * std.f64.sqrt(4.0 - (2.5 / 3.0) * (2.5 / 3.0))
+    expansion_measure(oblique, "section.chord.0", cap_chord)?
+    expansion_measure(oblique, "section.chord.1", cap_chord)?
+    let two = expansion_section(cylinder, expansion_plane(1.0, 0.0, 0.0, 0.0))?
+    assert two.status_summary.starts_with("TwoGenerators")
+    expansion_measure(two, "section.area", 20.0)?
+    expansion_measure(two, "section.perimeter", 18.0)?
+    let tangent = expansion_section(cylinder, expansion_plane(1.0, 0.0, 0.0, 2.0))?
+    assert tangent.status_summary.starts_with("TangentGenerator")
+    expansion_measure(tangent, "section.length", 5.0)?
+    let miss = expansion_section(cylinder, expansion_plane(1.0, 0.0, 0.0, 3.0))?
+    assert miss.status_summary.starts_with("NoIntersection")
+}
+
+test "sphere sections report exact circle geometry, tangencies and misses" {
+    let sphere = expansion_sphere()
+    let circle = expansion_section(sphere, expansion_plane(0.0, 0.0, 1.0, 4.0))?
+    assert circle.status_summary.starts_with("Circle")
+    expansion_measure(circle, "section.center.z", 4.0)?
+    expansion_measure(circle, "section.radius", std.f64.sqrt(3.0))?
+    expansion_measure(circle, "section.area", 3.0 * std.f64.PI)?
+    let tangent = expansion_section(sphere, expansion_plane(1.0, 0.0, 0.0, 2.0))?
+    assert tangent.status_summary.starts_with("TangentPoint")
+    expansion_measure(tangent, "section.point.x", 2.0)?
+    expansion_measure(tangent, "section.radius", 0.0)?
+    let miss = expansion_section(sphere, expansion_plane(1.0, 0.0, 0.0, 3.0))?
+    assert miss.status_summary.starts_with("NoIntersection")
+}
+
+test "pyramid and prism sections use exact edge intersections and dimensions" {
+    let base_center = solver_point(0.0, 3.0, 0.0)
+    let top = solver_point(0.0, 3.0, 4.0)
+    let plane = expansion_plane(0.0, 0.0, 1.0, 2.0)
+    let pyramid = expansion_section(.Pyramid { base_center, radius: 2.0, sides: 4, apex: top }, plane)?
+    expansion_measure(pyramid, "section.area", 2.0)?
+    expansion_measure(pyramid, "section.perimeter", 4.0 * std.f64.sqrt(2.0))?
+    expansion_measure(pyramid, "section.vertices", 4.0)?
+    let prism = expansion_section(.Prism { base_center, radius: 2.0, sides: 6, axis_top: top }, plane)?
+    expansion_measure(prism, "section.area", 6.0 * std.f64.sqrt(3.0))?
+    expansion_measure(prism, "section.perimeter", 12.0)?
+    expansion_measure(prism, "section.vertices", 6.0)?
+    let vertex = expansion_section(.Pyramid { base_center, radius: 2.0, sides: 4, apex: top }, expansion_plane(0.0, 0.0, 1.0, 4.0))?
+    assert vertex.status_summary.starts_with("Point")
+    let cap = expansion_section(.Prism { base_center, radius: 2.0, sides: 6, axis_top: top }, expansion_plane(0.0, 0.0, 1.0, 0.0))?
+    expansion_measure(cap, "section.vertices", 6.0)?
+}
+
+test "sampled cone and sphere sections stay incident and rabattement preserves every edge" (seed: u64, mut t: std.Tape) {
+    let slope = 0.2 + t.pick(40).to_f64() / 10.0
+    let level = 1.4 + t.pick(20).to_f64() / 10.0
+    let plane = expansion_plane(-slope, 0.0, 1.0, level)
+    let side = if t.pick(2) == 0 { RabattementSide.Positive } else { RabattementSide.Negative }
+    let axis = if t.pick(2) == 0 { RabattementAxis.HorizontalTrace } else { RabattementAxis.FrontalTrace }
+    for solid_id in 0..2 {
+        let solid = if solid_id == 0 { expansion_cone() } else { expansion_sphere() }
+        let scene = expansion_scene(.SurfaceSection { solid, plane, axis, side })?
+        let .Some(info) = scene.rabattement else { fail GeomError.InvalidReference { id: "rabattement" } }
+        let before = expansion_primitive_vertices(scene, "section.animated")?
+        let after = expansion_primitive_vertices(scene, "section.true")?
+        assert before.len() > 12 && before.len() == after.len()
+        for i in 0..before.len() {
+            let v = scene.vertices[before[i]]
+            let q = scene.vertices[after[i]]
+            let p = expansion_vertex(v)
+            let radial = vec_norm(Vec3 { x: p.x, y: p.y - 3.0, z: 0.0 })
+            assert close(p.z, slope * p.x + level)
+            if solid_id == 0 {
+                assert p.z >= -0.0000001 && p.z <= 5.0000001
+                assert close(radial, 2.5 * (1.0 - p.z / 5.0))
+            } else {
+                assert close(point_dist(p, solver_point(0.0, 3.0, 3.0)), 2.0)
+            }
+            assert v.fade_flags == 9 && q.fade_flags == 8
+            let transformed = transform_attached_vertex(3, v.x, v.y, v.z, v.hx, v.hy, v.hz, v.dx, v.dy, v.dz, std.f64.HALF_PI, 1.0, info.target_angle)
+            assert point_close(expansion_vertex(q), solver_point(transformed.x, transformed.y, transformed.z))
+            if axis == .HorizontalTrace { assert q.z == 0.0 } else { assert q.y == 0.0 }
+            let next = (i + 1) % before.len()
+            assert close(point_dist(p, expansion_vertex(scene.vertices[before[next]])), point_dist(expansion_vertex(q), expansion_vertex(scene.vertices[after[next]])))
+        }
+    }
+}
+
+test "rabattement accepts an open curve with hundreds of vertices" {
+    let sink = std.sync.Mutex.new(move SceneDraft.new())
+    let points = circle_points(solver_point(0.0, 3.0, 3.0), 2.0, UnitVec3 { x: 1.0, y: 0.0, z: 0.0 }, 400)
+    let measured = try {
+        provide { Tolerance.Standard(8.0), Construction.Record(sink) } {
+            let plane = Plane3.from_input(expansion_plane(1.0, 0.0, 0.0, 0.0))?
+            let .Some(setup) = rabattement_setup(plane, .FrontalTrace, .Negative) else { fail GeomError.InvalidReference { id: "hinge" } }
+            emit_rabattement_curve("long", points, false, setup, "rotation", "result").len()
+        }
+    }
+    let draft = std.sync.Mutex.into_inner(move sink)
+    assert measured? == 400
+    assert draft.rabattement.is_some()
+    assert draft.vertices.len() == 900
+    let .Polyline { closed, vertices, .. } = draft.primitives[4] else { fail GeomError.InvalidReference { id: "animated outline" } }
+    assert !closed && vertices.len() == 400
+}
+
+priv fn piercing_scene(a: Point3, b: Point3, solid: PierceSolid) -> SceneGeometry fails { GeomError } {
+    expansion_scene(.LineSolid { a, b, solid })?
+}
+
+test "all three piercing solids return exact entry and exit parameters" {
+    let a = solver_point(-4.0, 3.0, 2.0)
+    let b = solver_point(4.0, 3.0, 2.0)
+    let base_center = solver_point(0.0, 3.0, 0.0)
+    let top = solver_point(0.0, 3.0, 4.0)
+    let cone = piercing_scene(a, b, .Cone { base_center, radius: 2.0, apex: top })?
+    assert cone.status_summary.starts_with("Secant")
+    expansion_measure(cone, "t1", 0.375)?
+    expansion_measure(cone, "t2", 0.625)?
+    expansion_measure(cone, "chord_length", 2.0)?
+    assert cone.steps[3].primitive_ids.contains("beta.generator.0.spatial")
+    let cylinder = piercing_scene(a, b, .Cylinder { base_center, radius: 2.0, axis_top: top })?
+    expansion_measure(cylinder, "t1", 0.25)?
+    expansion_measure(cylinder, "t2", 0.75)?
+    expansion_measure(cylinder, "chord_length", 4.0)?
+    let sphere = piercing_scene(a, b, .Sphere { center: solver_point(0.0, 3.0, 2.0), radius: 2.0 })?
+    expansion_measure(sphere, "t1", 0.25)?
+    expansion_measure(sphere, "t2", 0.75)?
+    expansion_measure(sphere, "beta.radius", 2.0)?
+    let hidden: u64 = 0
+    let spatial: u64 = 0
+    for prim in sphere.primitives {
+        if prim is .Segment { id, style, a: start, b: end, .. } && id.starts_with("ab.") {
+            if style == .Dashed {
+                hidden += 1
+                assert close(sphere.vertices[start].x, -2.0)
+                assert close(sphere.vertices[end].x, 2.0)
+            }
+            if id.ends_with(".spatial") {
+                spatial += 1
+                if style == .Solid { assert sphere.vertices[end].x <= -2.0 || sphere.vertices[start].x >= 2.0 }
+            }
+        }
+    }
+    assert hidden == 3 && spatial == 3
+}
+
+test "axial piercing handles caps, tangent lines, apexes and boundary overlaps" {
+    let center = solver_point(0.0, 3.0, 2.0)
+    let base_center = solver_point(0.0, 3.0, 0.0)
+    let top = solver_point(0.0, 3.0, 4.0)
+    let cone: PierceSolid = .Cone { base_center, radius: 2.0, apex: top }
+    let cylinder: PierceSolid = .Cylinder { base_center, radius: 2.0, axis_top: top }
+    let sphere: PierceSolid = .Sphere { center, radius: 2.0 }
+    for solid in [cone, cylinder] {
+        let axial = piercing_scene(solver_point(0.0, 3.0, -2.0), solver_point(0.0, 3.0, 6.0), solid)?
+        expansion_measure(axial, "t1", 0.25)?
+        expansion_measure(axial, "t2", 0.75)?
+        let cap = piercing_scene(solver_point(-4.0, 3.0, 0.0), solver_point(4.0, 3.0, 0.0), solid)?
+        assert cap.status_summary.starts_with("BoundaryOverlap")
+        expansion_measure(cap, "t1", 0.25)?
+        expansion_measure(cap, "t2", 0.75)?
+    }
+    let generator = piercing_scene(solver_point(2.0, 3.0, 0.0), top, cone)?
+    assert generator.status_summary.starts_with("BoundaryOverlap")
+    expansion_measure(generator, "t1", 0.0)?
+    expansion_measure(generator, "t2", 1.0)?
+    let cylinder_generator = piercing_scene(solver_point(2.0, 3.0, 0.0), solver_point(2.0, 3.0, 4.0), cylinder)?
+    assert cylinder_generator.status_summary.starts_with("BoundaryOverlap")
+    let exterior = piercing_scene(solver_point(-4.0, 6.0, 2.0), solver_point(4.0, 6.0, 2.0), sphere)?
+    assert exterior.status_summary.starts_with("Miss")
+    let apex = piercing_scene(solver_point(-4.0, 3.0, 4.0), solver_point(4.0, 3.0, 4.0), cone)?
+    assert apex.status_summary.starts_with("Tangent")
+    expansion_measure(apex, "t1", 0.5)?
+    for solid in [cylinder, sphere] {
+        let tangent = piercing_scene(solver_point(-4.0, 5.0, 2.0), solver_point(4.0, 5.0, 2.0), solid)?
+        assert tangent.status_summary.starts_with("Tangent")
+        expansion_measure(tangent, "t1", 0.5)?
+    }
+}
+
+test "reversing a line interchanges the boundary points and maps parameters through one minus t" (seed: u64, mut t: std.Tape) {
+    let a = solver_point(-3.0 - t.pick(13).to_f64() / 4.0, 2.5 + t.pick(8).to_f64() / 8.0, 1.0 + t.pick(8).to_f64() / 8.0)
+    let b = solver_point(3.0 + t.pick(13).to_f64() / 4.0, 2.5 + t.pick(8).to_f64() / 8.0, 2.0 + t.pick(8).to_f64() / 8.0)
+    let base_center = solver_point(0.0, 3.0, 0.0)
+    let top = solver_point(0.0, 3.0, 4.0)
+    let solids = [
+        PierceSolid.Cone { base_center, radius: 2.0, apex: top },
+        PierceSolid.Cylinder { base_center, radius: 2.0, axis_top: top },
+        PierceSolid.Sphere { center: solver_point(0.0, 3.0, 2.0), radius: 2.0 }
+    ]
+    for solid in solids {
+        let forward = piercing_scene(a, b, solid)?
+        let reverse = piercing_scene(b, a, solid)?
+        let t1 = require_measurement(forward, "t1")?
+        let t2 = require_measurement(forward, "t2")?
+        expansion_measure(reverse, "t1", 1.0 - t2)?
+        expansion_measure(reverse, "t2", 1.0 - t1)?
+        expansion_measure(reverse, "chord_length", require_measurement(forward, "chord_length")?)?
+        for id in ["x", "y", "z"] {
+            expansion_measure(reverse, "e1.$id", require_measurement(forward, "e2.$id")?)?
+        }
+    }
+}
+
+priv fn expansion_edit(problem: ProblemSpec, id: str, x: f64, v: f64) -> SceneGeometry fails { GeomError } {
+    require_scene(solve_request(solver_request(problem, .Some(solver_edit(id, x, v)))))?
+}
+
+test "new handle IDs edit their canonical coordinates and reject unknown handles" {
+    let base_center = solver_point(0.0, 3.0, 0.0)
+    let top = solver_point(0.0, 3.0, 4.0)
+    let light = Vec3 { x: 1.0, y: -1.0, z: -1.0 }
+    let triangle: ProblemSpec = .CastShadow { subject: .Polygon {
+        vertices: [solver_point(-4.0, 5.0, 1.0), solver_point(1.0, 4.0, 2.0), solver_point(-2.0, 1.0, 5.0)]
+    }, light }
+    let shadow = expansion_edit(triangle, "v1.recall", 2.0, 90.0)?
+    let .CastShadow { subject: .Polygon { vertices }, .. } = shadow.problem else { fail GeomError.InvalidReference { id: "polygon" } }
+    assert vertices[1] == solver_point(2.0, 4.0, 2.0)
+    let pyramid: ProblemSpec = .CastShadow { subject: .Pyramid { base_center, radius: 2.0, sides: 4, apex: top }, light }
+    let shadow = expansion_edit(pyramid, "base.plan", -2.0, -4.0)?
+    assert require_handle(shadow, "base.plan")?.v == -4.0
+    assert_solve_error(solve_request(solver_request(pyramid, .Some(solver_edit("base.elevation", 1.0, 1.0)))), "InvalidReference")?
+
+    let plane: PlaneInput = .Through { a: solver_point(0.0, 1.0, 3.0), b: solver_point(2.0, 1.0, 1.0), c: solver_point(1.0, 3.0, 0.0) }
+    let section: ProblemSpec = .SurfaceSection { solid: .Prism { base_center, radius: 2.0, sides: 6, axis_top: top },
+        plane, axis: .HorizontalTrace, side: .Positive }
+    let moved_plane = expansion_edit(section, "plane.a.recall", -1.0, 30.0)?
+    assert require_handle(moved_plane, "plane.a.plan")?.x == -1.0
+    let moved_trace = expansion_edit(section, "plane.h", 3.0, -2.0)?
+    assert require_handle(moved_trace, "plane.h")?.v == -2.0
+    let moved_top = expansion_edit(section, "top.elevation", 1.0, 5.0)?
+    let .SurfaceSection { solid: .Prism { axis_top, .. }, .. } = moved_top.problem else { fail GeomError.InvalidReference { id: "prism" } }
+    assert axis_top == solver_point(1.0, 3.0, 5.0)
+
+    let piercing: ProblemSpec = .LineSolid { a: solver_point(-4.0, 3.0, 2.0), b: solver_point(4.0, 3.0, 2.0),
+        solid: .Sphere { center: solver_point(0.0, 3.0, 2.0), radius: 2.0 } }
+    let moved_center = expansion_edit(piercing, "center.plan", 1.0, -3.0)?
+    expansion_measure(moved_center, "e1.x", -1.0)?
+    let moved_a = expansion_edit(moved_center.problem, "a.elevation", -3.0, 2.0)?
+    assert require_handle(moved_a, "a.recall")?.x == -3.0
+    assert require_handle(moved_a, "b.plan")?.x == 4.0
+}
+
+priv fn check_expansion_capacity(scene: SceneGeometry) -> () {
+    assert scene.version == 1
+    assert scene.vertices.len() <= 16384
+    let ids = Set.new<str>()
+    for prim in scene.primitives {
+        match prim {
+            .Point { id, vertex, .. } | .Label { id, vertex, .. } => {
+                assert ids.insert(move id.clone())
+                assert vertex < scene.vertices.len()
+            },
+            .Segment { id, a, b, .. } => {
+                assert ids.insert(move id.clone())
+                assert a < scene.vertices.len() && b < scene.vertices.len()
+            },
+            .Polyline { id, vertices, .. } | .Polygon { id, vertices, .. } => {
+                assert ids.insert(move id.clone())
+                for vertex in vertices { assert vertex < scene.vertices.len() }
+            }
+        }
+    }
+}
+
+test "expansion scenes respect the frame capacity and primitive reference invariants" {
+    let coupled = expansion_section(expansion_cylinder(), expansion_plane(-3.0, 0.0, 1.0, 2.5))?
+    check_expansion_capacity(coupled)
+    let sphere = piercing_scene(solver_point(-4.0, 3.0, 2.0), solver_point(4.0, 3.0, 2.0), .Sphere { center: solver_point(0.0, 3.0, 2.0), radius: 2.0 })?
+    check_expansion_capacity(sphere)
+    let light = Vec3 { x: 1.0, y: -1.0, z: -1.0 }
+    let ring = regular_ring(solver_point(0.0, 3.0, 1.0), 2.0, 300)
+    let shadow = expansion_scene(.CastShadow { subject: .Polygon { vertices: ring }, light })?
+    assert shadow.handles.len() == 900
+    check_expansion_capacity(shadow)
+    let huge = regular_ring(solver_point(0.0, 3.0, 1.0), 2.0, 1900)
+    assert_solve_error(solve_request(solver_request(.CastShadow { subject: .Polygon { vertices: huge }, light }, .None)), "CapacityExceeded")?
+}
+
+test "expansion solve JSON uses named variants and retains version one" {
+    let problem: ProblemSpec = .LineSolid { a: solver_point(-4.0, 3.0, 2.0), b: solver_point(4.0, 3.0, 2.0),
+        solid: .Sphere { center: solver_point(0.0, 3.0, 2.0), radius: 2.0 } }
+    let request = solver_request(problem, .None)
+    let payload = std.json.encode(request)
+    assert payload.contains("\"LineSolid\":{\"a\":")
+    assert payload.contains("\"Sphere\":{\"center\":")
+    let encoded = std.bytes.of_str(payload)
+    let small: Vec<u8> = []
+    let size = -mongd_solve_v1(encoded, mut small)
+    assert size > 0
+    let out = Vec.filled<u8>(size.to_u64(), 0)
+    assert mongd_solve_v1(encoded, mut out) == size
+    let recovered = require_scene(std.json.decode_bytes<SolveResponse>(out)?)?
+    assert recovered.version == 1 && recovered.problem == problem
+    assert recovered.status_summary.starts_with("Secant")
+}
+
+test "concave shadows can split into separate outlines and LT intervals" {
+    let vertices: Vec<Point3> = [
+        solver_point(-3.0, 0.5, 1.0), solver_point(3.0, 0.5, 1.0),
+        solver_point(3.0, 3.0, 1.0), solver_point(1.0, 3.0, 1.0),
+        solver_point(1.0, 0.8, 1.0), solver_point(-1.0, 0.8, 1.0),
+        solver_point(-1.0, 3.0, 1.0), solver_point(-3.0, 3.0, 1.0)
+    ]
+    let light = Vec3 { x: 0.0, y: -1.0, z: -1.0 }
+    let scene = expansion_scene(.CastShadow { subject: .Polygon { vertices }, light })?
+    expansion_measure(scene, "shadow.area.h", 8.0)?
+    assert expansion_primitive_vertices(scene, "shadow.h")?.len() == 4
+    assert expansion_primitive_vertices(scene, "shadow.h.1")?.len() == 4
+    expansion_measure(scene, "shadow.lt.start", -3.0)?
+    expansion_measure(scene, "shadow.lt.end", -1.0)?
+    expansion_measure(scene, "shadow.lt.1.start", 1.0)?
+    expansion_measure(scene, "shadow.lt.1.end", 3.0)?
+}

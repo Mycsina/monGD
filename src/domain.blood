@@ -159,6 +159,30 @@ pub struct SandboxConstruction {
 }
 
 @derive(Eq, Show, std.Json)
+pub enum ShadowSubject {
+    Point { p: Point3 },
+    Segment { a: Point3, b: Point3 },
+    Polygon { vertices: Vec<Point3> },
+    Pyramid { base_center: Point3, radius: f64, sides: u64, apex: Point3 }
+}
+
+@derive(Eq, Show, std.Json)
+pub enum SectionSolid {
+    Cone { base_center: Point3, radius: f64, apex: Point3 },
+    Cylinder { base_center: Point3, radius: f64, axis_top: Point3 },
+    Sphere { center: Point3, radius: f64 },
+    Pyramid { base_center: Point3, radius: f64, sides: u64, apex: Point3 },
+    Prism { base_center: Point3, radius: f64, sides: u64, axis_top: Point3 }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum PierceSolid {
+    Cone { base_center: Point3, radius: f64, apex: Point3 },
+    Cylinder { base_center: Point3, radius: f64, axis_top: Point3 },
+    Sphere { center: Point3, radius: f64 }
+}
+
+@derive(Eq, Show, std.Json)
 pub enum ProblemSpec {
     LineStudy { a: Point3, b: Point3 },
     LinePlane { a: Point3, b: Point3, plane: PlaneInput },
@@ -166,7 +190,10 @@ pub enum ProblemSpec {
     PointPlane { p: Point3, plane: PlaneInput },
     TrueShape { plane: PlaneInput, vertices: Vec<Point3>, axis: RabattementAxis, side: RabattementSide },
     SkewDistance { a: Point3, b: Point3, c: Point3, d: Point3 },
-    Sandbox { points: Vec<SandboxPoint>, lines: Vec<SandboxLine>, planes: Vec<SandboxPlane>, constructions: Vec<SandboxConstruction> }
+    Sandbox { points: Vec<SandboxPoint>, lines: Vec<SandboxLine>, planes: Vec<SandboxPlane>, constructions: Vec<SandboxConstruction> },
+    CastShadow { subject: ShadowSubject, light: Vec3 },
+    SurfaceSection { solid: SectionSolid, plane: PlaneInput, axis: RabattementAxis, side: RabattementSide },
+    LineSolid { a: Point3, b: Point3, solid: PierceSolid }
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -272,7 +299,11 @@ pub enum PrimRole {
     TrueLength,
     Rabattement,
     Arc,
-    RightAngle
+    RightAngle,
+    Shadow,
+    LightRay,
+    SolidWire,
+    SectionCurve
 }
 
 @derive(Copy, Eq, Show, std.Json)

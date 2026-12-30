@@ -8,7 +8,7 @@ priv fn scene_step(id: str, index: u64, kind: StepKind, title: str, detail: str)
 }
 
 priv fn measure(id: str, step_id: str, label: str, value: f64, unit: str) -> () needs { Construction } {
-    let formatted = format_f64_2(value)
+    let formatted = clean_number(value)
     Construction.emit_measurement(move Measurement {
         id: id.clone(), label: label.clone(), value, unit: unit.clone(), formatted, step_id: step_id.clone()
     })
@@ -190,4 +190,305 @@ pub fn emit_true_length_triangle(id: str, step_id: str, a: Point3, b: Point3) ->
     if size > Tolerance.pos_eps() {
         emit_right_angle_marker("${id}.right_angle", step_id, plan_b, vec_scale(leg, -1.0), turn, size, .FoldingHorizontal, 0)
     }
+}
+
+priv fn clean_number(value: f64) -> str {
+    if std.f64.abs(value) < 0.005 { "0.00" } else { format_f64_2(value) }
+}
+
+priv fn format_point(p: Point3) -> str {
+    "(${clean_number(p.x)}, ${clean_number(p.y)}, ${clean_number(p.z)})"
+}
+
+priv fn format_vector(v: Vec3) -> str {
+    format_point(Point3 { x: v.x, y: v.y, z: v.z })
+}
+
+priv fn equation_term(coefficient: f64, variable: str) -> str {
+    let sign = if coefficient < -0.005 { " − " } else { " + " }
+    "$sign${clean_number(std.f64.abs(coefficient))}$variable"
+}
+
+priv fn format_plane(plane: Plane3) -> str {
+    "${clean_number(plane.normal.x)}x${equation_term(plane.normal.y, "y")}${equation_term(plane.normal.z, "z")} = ${clean_number(-plane.d)}"
+}
+
+priv fn styled_attached_segment(id: str, step: str, role: PrimRole, a: Point3, b: Point3, attachment: VertexAttachment, fade: u32, style: StrokeStyle) -> () needs { Construction } {
+    let start = Construction.push_vertex(scene_vertex(a, attachment, fade))
+    let end = Construction.push_vertex(scene_vertex(b, attachment, fade))
+    scene_segment(id, step, role, start, end, style, 1.8, "")
+}
+
+priv fn emit_three_view_segment(id: str, step: str, role: PrimRole, a: Point3, b: Point3, style: StrokeStyle) -> () needs { Construction } {
+    styled_attached_segment("${id}.plan", step, role, a, b, .FoldingHorizontal, 0, style)
+    styled_attached_segment("${id}.elevation", step, role, a, b, .FixedFrontal, 0, style)
+    styled_attached_segment("${id}.spatial", step, role, a, b, .EmergingSpatial, 1, style)
+}
+
+priv fn emit_three_view_curve(id: str, step: str, role: PrimRole, points: [Point3], closed: bool) -> () needs { Construction } {
+    scene_polyline("${id}.plan", step, role, points, closed, .FoldingHorizontal, 0)
+    scene_polyline("${id}.elevation", step, role, points, closed, .FixedFrontal, 0)
+    scene_polyline("${id}.spatial", step, role, points, closed, .EmergingSpatial, 1)
+}
+
+priv fn emit_filled_outline(id: str, step: str, role: PrimRole, points: [Point3], attachment: VertexAttachment, fade: u32, alpha: f64) -> () needs { Construction } {
+    let vertices: Vec<u64> = []
+    for p in points { vertices.push(Construction.push_vertex(scene_vertex(p, attachment, fade))) }
+    Construction.emit_primitive(move RenderPrimitive.Polygon {
+        id: id.clone(), step_id: step.clone(), role, vertices, fill_alpha: alpha, stroke_style: .Solid, label: ""
+    })
+}
+
+priv fn emit_three_view_point(id: str, step: str, label: str, role: PrimRole, p: Point3, radius: f64) -> () needs { Construction } {
+    let plan = Construction.push_vertex(scene_vertex(p, .FoldingHorizontal, 0))
+    let elevation = Construction.push_vertex(scene_vertex(p, .FixedFrontal, 0))
+    let spatial = Construction.push_vertex(scene_vertex(p, .EmergingSpatial, 1))
+    scene_point("${id}.plan", step, "${label}′", role, plan, radius)
+    scene_point("${id}.elevation", step, "${label}″", role, elevation, radius)
+    scene_point("${id}.spatial", step, label, role, spatial, radius)
+}
+
+priv const FULL_TURN: f64 = 2.0 * std.f64.PI
+
+priv fn radial_point(center: Point3, radius: f64, angle: f64) -> Point3 {
+    let (sin, cos) = std.f64.sin_cos(angle)
+    Point3 { x: center.x + radius * cos, y: center.y + radius * sin, z: center.z }
+}
+
+priv fn regular_ring(center: Point3, radius: f64, count: u64) -> Vec<Point3> {
+    let ring: Vec<Point3> = []
+    for i in 0..count {
+        ring.push(radial_point(center, radius, FULL_TURN * i.to_f64() / count.to_f64()))
+    }
+    ring
+}
+
+priv fn validate_radius(radius: f64) -> () needs { Tolerance } fails { GeomError } {
+    if !std.f64.is_finite(radius) { fail .NonFinite { field: "radius" } }
+    if radius <= Tolerance.pos_eps() { fail .OutOfRange { field: "radius" } }
+}
+
+priv fn validate_sides(sides: u64) -> () fails { GeomError } {
+    if sides < 3 || sides > 6 { fail .OutOfRange { field: "sides" } }
+}
+
+priv fn validate_axial_solid(base: Point3, top: Point3, radius: f64, top_id: str) -> () needs { Tolerance } fails { GeomError } {
+    validate_finite_point(base, "base")?
+    validate_finite_point(top, top_id)?
+    validate_radius(radius)?
+    if std.f64.abs(top.z - base.z) <= Tolerance.pos_eps() {
+        fail .OutOfRange { field: top_id.clone() }
+    }
+}
+
+priv fn emit_base_handle(base: Point3, step: str) -> () needs { Construction } {
+    let vertex = Construction.push_vertex(scene_vertex(base, .FoldingHorizontal, 0))
+    scene_point("base.plan", step, "O′", .Given, vertex, 4.5)
+    scene_handle("base", "plan", "O′", .Plan, project_plan(base), .PlanPoint, .None)
+}
+
+priv fn emit_axial_wire(base: Point3, top: Point3, radius: f64, sides: u64, pointed: bool, step: str) -> () needs { Construction } {
+    let samples = if sides == 0 { 64 } else { sides }
+    let stride: u64 = if sides == 0 { 8 } else { 1 }
+    let ring = regular_ring(base, radius, samples)
+    let upper = regular_ring(top, radius, samples)
+    emit_three_view_curve("solid.base", step, .SolidWire, ring, true)
+    if !pointed { emit_three_view_curve("solid.top", step, .SolidWire, upper, true) }
+    for i in 0..samples {
+        if i % stride == 0 {
+            emit_three_view_segment("solid.edge.${i}", step, .SolidWire, ring[i], if pointed { top } else { upper[i] }, .Solid)
+        }
+    }
+    emit_base_handle(base, step)
+    if pointed { given_point("apex", step, "S", top) } else { given_point("top", step, "T", top) }
+}
+
+priv fn circle_points(center: Point3, radius: f64, normal: UnitVec3, samples: u64) -> Vec<Point3> {
+    let (u, v) = plane_basis(normal)
+    let points: Vec<Point3> = []
+    for i in 0..samples {
+        let (sin, cos) = std.f64.sin_cos(FULL_TURN * i.to_f64() / samples.to_f64())
+        let radial = vec_add(vec_scale(u.as_vec(), radius * cos), vec_scale(v.as_vec(), radius * sin))
+        points.push(point_add(center, radial))
+    }
+    points
+}
+
+priv fn emit_sphere_wire(center: Point3, radius: f64, step: str) -> () needs { Construction } {
+    let normals = [
+        UnitVec3 { x: 1.0, y: 0.0, z: 0.0 },
+        UnitVec3 { x: 0.0, y: 1.0, z: 0.0 },
+        UnitVec3 { x: 0.0, y: 0.0, z: 1.0 }
+    ]
+    for i in 0..3 {
+        let points = circle_points(center, radius, normals[i], 64)
+        emit_three_view_curve("solid.circle.${i}", step, .SolidWire, points, true)
+    }
+    given_point("center", step, "C", center)
+}
+
+priv fn polygon_metrics(points: [Point3]) -> (f64, f64) {
+    if points.len() < 3 { return (0.0, 0.0) }
+    let perimeter = 0.0
+    let area = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    for i in 0..points.len() {
+        let p = points[i]
+        let q = points[(i + 1) % points.len()]
+        perimeter += point_dist(p, q)
+        area = vec_add(area, vec_cross(point_sub(p, points[0]), point_sub(q, points[0])))
+    }
+    (perimeter, vec_norm(area) / 2.0)
+}
+
+priv fn push_distinct_point(mut points: Vec<Point3>, p: Point3) -> () needs { Tolerance } {
+    for q in points {
+        if point_dist(p, q) <= Tolerance.pos_eps() { return }
+    }
+    points.push(p)
+}
+
+priv fn emit_line_visibility_interval(a: Point3, b: Point3, interior: Option<(f64, f64)>, mode: VisibilityMode, step: str) -> () needs { Construction, Tolerance } {
+    let cuts: Vec<f64> = [0.0]
+    if interior is .Some((entry, exit)) {
+        let lo = std.f64.clamp(entry, 0.0, 1.0)
+        let hi = std.f64.clamp(exit, 0.0, 1.0)
+        if hi > lo {
+            if lo > 0.0 { cuts.push(lo) }
+            if hi < 1.0 { cuts.push(hi) }
+        }
+    }
+    cuts.push(1.0)
+    for i in 1..cuts.len() {
+        let mid = (cuts[i - 1] + cuts[i]) * 0.5
+        let hidden = if interior is .Some((entry, exit)) { mid > entry && mid < exit } else { false }
+        let start = point_lerp(a, b, cuts[i - 1])
+        let end = point_lerp(a, b, cuts[i])
+        let id = "ab.${i - 1}"
+        if hidden {
+            emit_three_view_segment(id, step, .Given, start, end, .Dashed)
+        } else {
+            let spans = split_segment_visibility(start, end, mode)
+            for j in 0..spans.len() {
+                let span = spans[j]
+                styled_attached_segment("${id}.plan.${j}", step, .PlanProj, span.a, span.b, .FoldingHorizontal, 0, visibility_style(span.plan_vis))
+                styled_attached_segment("${id}.elevation.${j}", step, .ElevProj, span.a, span.b, .FixedFrontal, 0, visibility_style(span.elev_vis))
+            }
+            styled_attached_segment("${id}.spatial", step, .Given, start, end, .EmergingSpatial, 1, .Solid)
+        }
+    }
+}
+
+@derive(Copy)
+priv struct RabattementSetup {
+    hinge: Line3,
+    horizontal: bool,
+    angle: f64
+}
+
+priv fn rabattement_setup(plane: Plane3, axis: RabattementAxis, side: RabattementSide) -> Option<RabattementSetup> needs { Tolerance } {
+    let horizontal = axis == .HorizontalTrace
+    let traces = plane_traces(plane)
+    let trace = if horizontal { traces.horizontal } else { traces.frontal }
+    let .Finite { line: hinge } = trace else { return .None }
+    let sign = if side == .Positive { 1.0 } else { -1.0 }
+    let target = if horizontal { Vec3 { x: 0.0, y: 0.0, z: sign } } else { Vec3 { x: 0.0, y: sign, z: 0.0 } }
+    let normal = plane.normal.as_vec()
+    let angle = std.f64.atan2(vec_dot(hinge.dir.as_vec(), vec_cross(normal, target)), vec_dot(normal, target))
+    .Some(RabattementSetup { hinge, horizontal, angle })
+}
+
+priv fn emit_rabattement_curve(id: str, points: [Point3], closed: bool, setup: RabattementSetup, rotation_step: str, result_step: str) -> Vec<Point3> needs { Tolerance, Construction } {
+    let hinge = setup.hinge
+    let dir = hinge.dir.as_vec()
+    let axis_label = if setup.horizontal { "α₁" } else { "α₂" }
+    Construction.set_rabattement(move RabattementInfo {
+        available: true, target_angle: setup.angle, hinge_origin: hinge.origin,
+        hinge_dir: Point3 { x: dir.x, y: dir.y, z: dir.z }, axis_label: axis_label.clone()
+    })
+    let animated: Vec<u64> = []
+    let rotated: Vec<Point3> = []
+    let arc_count = std.num.min(points.len(), 4)
+    let next_arc = 0
+    for i in 0..points.len() {
+        let p = points[i]
+        let vertex = scene_vertex(p, .RabattementSpatial, 9)
+        vertex.hx = hinge.origin.x
+        vertex.hy = hinge.origin.y
+        vertex.hz = hinge.origin.z
+        vertex.dx = dir.x
+        vertex.dy = dir.y
+        vertex.dz = dir.z
+        animated.push(Construction.push_vertex(vertex))
+        let q = rotate_around_axis(p, hinge.origin, hinge.dir, setup.angle)
+        if setup.horizontal { q.z = 0.0 } else { q.y = 0.0 }
+        rotated.push(q)
+        if next_arc < arc_count && i >= next_arc * points.len() / arc_count {
+            let center = point_add(hinge.origin, vec_scale(dir, vec_dot(point_sub(p, hinge.origin), dir)))
+            let radial = point_sub(p, center)
+            let radius = vec_norm(radial)
+            if radius > Tolerance.pos_eps() {
+                emit_arc_polyline("${id}.arc.${next_arc}", rotation_step, center, radial, hinge.dir, setup.angle, radius, 24, .Arc, .Fixed3D, 10)
+                next_arc += 1
+            }
+        }
+    }
+    let attachment = if setup.horizontal { VertexAttachment.FoldingHorizontal } else { VertexAttachment.FixedFrontal }
+    if points.len() == 1 {
+        scene_point("${id}.animated", rotation_step, "", .Rabattement, animated[0], 4.5)
+        let vertex = Construction.push_vertex(scene_vertex(rotated[0], attachment, 8))
+        scene_point("${id}.true", result_step, "", .Rabattement, vertex, 4.5)
+    } else if points.len() > 1 {
+        if closed {
+            Construction.emit_primitive(move RenderPrimitive.Polygon {
+                id: "${id}.animated", step_id: rotation_step.clone(), role: .Rabattement, vertices: animated,
+                fill_alpha: 0.065, stroke_style: .Solid, label: ""
+            })
+        } else {
+            Construction.emit_primitive(move RenderPrimitive.Polyline {
+                id: "${id}.animated", step_id: rotation_step.clone(), role: .Rabattement, vertices: animated,
+                closed: false, style: .Solid, width: 2.1
+            })
+        }
+        scene_polyline("${id}.true", result_step, .Rabattement, rotated, closed, attachment, 8)
+    }
+    rotated
+}
+
+priv fn hull_turn(a: Point3, b: Point3, c: Point3, normal: UnitVec3) -> f64 {
+    vec_dot(vec_cross(point_sub(b, a), point_sub(c, b)), normal.as_vec())
+}
+
+priv fn hull_append(mut chain: Vec<Point3>, p: Point3, normal: UnitVec3) -> () needs { Tolerance } {
+    while chain.len() > 1 {
+        let count = chain.len()
+        let a = chain[count - 2]
+        let b = chain[count - 1]
+        if hull_turn(a, b, p, normal) > Tolerance.pos_eps() * point_dist(a, b) { break }
+        let _ = chain.pop() ?? b
+    }
+    chain.push(p)
+}
+
+priv fn planar_hull(mut points: Vec<Point3>, normal: UnitVec3) -> Vec<Point3> needs { Tolerance } {
+    if points.len() <= 2 { return points.clone() }
+    let (u, v) = plane_basis(normal)
+    let origin = points[0]
+    points.sort_by { (a: Point3, b: Point3) -> Ordering =>
+        let delta = point_sub(a, b)
+        let primary = vec_dot(point_sub(a, origin), u.as_vec()) - vec_dot(point_sub(b, origin), u.as_vec())
+        let secondary = vec_dot(delta, v.as_vec())
+        if primary < 0.0 || (primary == 0.0 && secondary < 0.0) { .Less }
+        else if primary == 0.0 && secondary == 0.0 { .Equal }
+        else { .Greater }
+    }
+    let lower: Vec<Point3> = []
+    let upper: Vec<Point3> = []
+    for i in 0..points.len() {
+        hull_append(mut lower, points[i], normal)
+        hull_append(mut upper, points[points.len() - 1 - i], normal)
+    }
+    let hull: Vec<Point3> = []
+    for i in 0..lower.len() - 1 { hull.push(lower[i]) }
+    for i in 0..upper.len() - 1 { hull.push(upper[i]) }
+    hull
 }

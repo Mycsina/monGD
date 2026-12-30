@@ -10,9 +10,9 @@ priv fn emit_line_trace(id: str, step: str, a: Point3, b: Point3, horizontal: bo
     let reference = if horizontal { "Π₁" } else { "Π₂" }
     let trace = if horizontal { line_horizontal_trace(a, b) } else { line_frontal_trace(a, b) }
     match trace {
-        .Point { p, .. } => {
+        .Point { p, t } => {
             emit_trace_point(id, step, label, p, horizontal)
-            "$label lies on $reference."
+            "$label = ${format_point(p)} on $reference, at t = ${clean_number(t)}."
         },
         .Parallel => "The line is parallel to $reference.",
         .Contained => "The entire line lies in $reference."
@@ -28,7 +28,7 @@ pub fn solve_line_study(a: Point3, b: Point3, extent: f64, mode: VisibilityMode)
     let alpha = degrees(std.f64.atan2(std.f64.abs(delta.z), plan))
     let beta = degrees(std.f64.atan2(std.f64.abs(delta.y), elevation))
 
-    scene_step("given", 1, .Given, "Given points A and B", "Pair each plan and elevation using a recall line through LT.")
+    scene_step("given", 1, .Given, "Given points A and B", "A = ${format_point(a)}, B = ${format_point(b)}. Each pair of projections shares its x-coordinate.")
     given_point("a", "given", "A", a)
     given_point("b", "given", "B", b)
     let labels: Vec<str> = []
@@ -46,10 +46,10 @@ pub fn solve_line_study(a: Point3, b: Point3, extent: f64, mode: VisibilityMode)
     scene_step("horizontal", 3, .FindTrace, "Horizontal trace H", horizontal)
     let frontal = emit_line_trace("v", "frontal", a, b, false)
     scene_step("frontal", 4, .FindTrace, "Frontal trace V", frontal)
-    scene_step("length", 5, .Measure, "True length and inclinations", "Use the plan length as the base and the elevation difference as the perpendicular leg.")
+    scene_step("length", 5, .Measure, "True length and inclinations", "Plan leg ${clean_number(plan)}, elevation difference ${clean_number(std.f64.abs(delta.z))}, hypotenuse ${clean_number(length)}.")
     emit_true_length_triangle("ab.length", "length", a, b)
 
-    scene_step("result", 6, .Result, "Line study results", detail)
+    scene_step("result", 6, .Result, "Line study results", "L = ${clean_number(length)}, inclinations to Π₁ and Π₂ are ${clean_number(alpha)}° and ${clean_number(beta)}°. $detail")
     measure("length", "result", "True length L", length, "")
     measure("plan_length", "result", "Plan length l₁", plan, "")
     measure("elevation_length", "result", "Elevation length l₂", elevation, "")

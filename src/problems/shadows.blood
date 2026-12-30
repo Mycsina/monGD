@@ -1,0 +1,449 @@
+namespace mongd
+
+@derive(Copy)
+priv struct ShadowReceiver {
+    horizontal: bool,
+    light: Vec3,
+    component: f64,
+    other: f64
+}
+
+priv fn shadow_receiver(light: Vec3, horizontal: bool) -> ShadowReceiver {
+    let component = if horizontal { light.z } else { light.y }
+    let other = if horizontal { light.y } else { light.z }
+    ShadowReceiver { horizontal, light, component, other }
+}
+
+priv fn shadow_parameter(receiver: ShadowReceiver, p: Point3) -> f64 {
+    let coordinate = if receiver.horizontal { p.z } else { p.y }
+    -coordinate / receiver.component
+}
+
+priv fn shadow_lt_side(light: Vec3, p: Point3) -> f64 {
+    p.y * light.z - p.z * light.y
+}
+
+priv fn shadow_halfspace(receiver: ShadowReceiver, p: Point3, boundary: u64) -> f64 {
+    let source = if receiver.horizontal { p.z } else { p.y }
+    let other = if receiver.horizontal { p.y } else { p.z }
+    if boundary == 0 { return if receiver.component < 0.0 { source } else { -source } }
+    if boundary == 1 {
+        let lt = shadow_lt_side(receiver.light, p)
+        return (if receiver.horizontal { lt } else { -lt }) / receiver.component
+    }
+    other
+}
+
+priv fn shadow_boundary_count(receiver: ShadowReceiver) -> u64 needs { Tolerance } {
+    let epsilon = Tolerance.ang_eps()
+    let earlier = receiver.horizontal && receiver.other > epsilon && receiver.component < -epsilon ||
+        !receiver.horizontal && receiver.component < -epsilon && receiver.other > epsilon
+    if earlier { 3 } else { 2 }
+}
+
+priv fn project_shadow(receiver: ShadowReceiver, p: Point3) -> Point3 needs { Tolerance } {
+    let hit = point_add(p, vec_scale(receiver.light, shadow_parameter(receiver, p)))
+    if receiver.horizontal { hit.z = 0.0 } else { hit.y = 0.0 }
+    let other = shadow_halfspace(receiver, p, 1)
+    if std.f64.abs(other) <= Tolerance.pos_eps() {
+        let light = receiver.light
+        let t = if std.f64.abs(light.z) >= std.f64.abs(light.y) { -p.z / light.z } else { -p.y / light.y }
+        hit.x = p.x + t * light.x
+        hit.y = 0.0
+        hit.z = 0.0
+    } else if receiver.horizontal { hit.y = other } else { hit.z = other }
+    hit
+}
+
+priv fn clip_shadow_ring(points: [Point3], receiver: ShadowReceiver, boundary: u64) -> Vec<Point3> {
+    let result: Vec<Point3> = []
+    if points.is_empty() { return result }
+    let previous = points[points.len() - 1]
+    let distance = shadow_halfspace(receiver, previous, boundary)
+    for p in points {
+        let next = shadow_halfspace(receiver, p, boundary)
+        if (distance < 0.0 && next > 0.0) || (distance > 0.0 && next < 0.0) {
+            result.push(point_lerp(previous, p, distance / (distance - next)))
+        }
+        if next >= 0.0 { result.push(p) }
+        previous = p
+        distance = next
+    }
+    result
+}
+
+priv fn push_ring_vertex(mut points: Vec<Point3>, p: Point3) -> () needs { Tolerance } {
+    if points.is_empty() || point_dist(points[points.len() - 1], p) > Tolerance.pos_eps() {
+        points.push(p)
+    }
+}
+
+priv fn remove_ring_closure(mut points: Vec<Point3>) -> () needs { Tolerance } {
+    if points.len() > 1 && point_dist(points[0], points[points.len() - 1]) <= Tolerance.pos_eps() {
+        let _ = points.pop() ?? points[0]
+    }
+}
+
+priv fn shadow_ring(points: [Point3], receiver: ShadowReceiver) -> Vec<Point3> needs { Tolerance } {
+    let clipped: Vec<Point3> = []
+    for p in points { clipped.push(p) }
+    for i in 0..shadow_boundary_count(receiver) {
+        clipped = clip_shadow_ring(clipped, receiver, i)
+    }
+    let projected: Vec<Point3> = []
+    for p in clipped {
+        push_ring_vertex(mut projected, project_shadow(receiver, p))
+    }
+    remove_ring_closure(mut projected)
+    projected
+}
+
+@derive(Copy)
+priv struct ShadowEndpoint {
+    position: f64,
+    chain: u64,
+    entry: bool
+}
+
+priv fn shadow_ring_copy(points: [Point3]) -> Vec<Point3> {
+    let ring: Vec<Point3> = []
+    for p in points { ring.push(p) }
+    ring
+}
+
+priv fn clip_shadow_components(points: [Point3], receiver: ShadowReceiver, boundary: u64) -> Vec<Vec<Point3>> needs { Tolerance } {
+    let outside = points.len()
+    for i in 0..points.len() {
+        if shadow_halfspace(receiver, points[i], boundary) < 0.0 {
+            outside = i
+            break
+        }
+    }
+    if outside == points.len() { return [move shadow_ring_copy(points)] }
+    let chains: Vec<Vec<Point3>> = []
+    let chain: Vec<Point3> = []
+    let p = points[outside]
+    let dp = shadow_halfspace(receiver, p, boundary)
+    for i in 1..=points.len() {
+        let q = points[(outside + i) % points.len()]
+        let dq = shadow_halfspace(receiver, q, boundary)
+        if (dp < 0.0) != (dq < 0.0) {
+            push_ring_vertex(mut chain, point_lerp(p, q, dp / (dp - dq)))
+            if dq < 0.0 {
+                chains.push(move chain)
+                chain = []
+            }
+        }
+        if dq >= 0.0 { push_ring_vertex(mut chain, q) }
+        p = q
+        dp = dq
+    }
+    if chains.len() < 2 { return chains }
+    let origin = chains[0][0]
+    let direction = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    for path in chains {
+        for p in [path[0], path[path.len() - 1]] {
+            let delta = point_sub(p, origin)
+            if vec_norm_sq(delta) > vec_norm_sq(direction) { direction = delta }
+        }
+    }
+    let .Ok(axis) = try normalize(direction) else { return chains }
+    let endpoints: Vec<ShadowEndpoint> = []
+    for i in 0..chains.len() {
+        let path = chains[i]
+        endpoints.push(ShadowEndpoint { position: vec_dot(point_sub(path[0], origin), axis.as_vec()), chain: i, entry: true })
+        endpoints.push(ShadowEndpoint { position: vec_dot(point_sub(path[path.len() - 1], origin), axis.as_vec()), chain: i, entry: false })
+    }
+    endpoints.sort_by { (a: ShadowEndpoint, b: ShadowEndpoint) -> Ordering =>
+        if a.position < b.position { .Less } else if a.position > b.position { .Greater } else { .Equal }
+    }
+    // Consecutive crossings on the cutting line bound each surviving interval.
+    let next = Vec.filled<u64>(chains.len(), 0)
+    for i in 0..chains.len() {
+        let a = endpoints[2 * i]
+        let b = endpoints[2 * i + 1]
+        if a.entry == b.entry { return [move clip_shadow_ring(points, receiver, boundary)] }
+        if a.entry { next[b.chain] = a.chain } else { next[a.chain] = b.chain }
+    }
+    let visited = Vec.filled<bool>(chains.len(), false)
+    let components: Vec<Vec<Point3>> = []
+    for i in 0..chains.len() {
+        let index = i
+        let ring: Vec<Point3> = []
+        while !visited[index] {
+            visited[index] = true
+            for p in chains[index] { push_ring_vertex(mut ring, p) }
+            index = next[index]
+        }
+        if !ring.is_empty() {
+            remove_ring_closure(mut ring)
+            components.push(move ring)
+        }
+    }
+    components
+}
+
+priv fn shadow_polygon(points: [Point3], receiver: ShadowReceiver) -> Vec<Vec<Point3>> needs { Tolerance } {
+    let rings: Vec<Vec<Point3>> = [move shadow_ring_copy(points)]
+    for i in 0..shadow_boundary_count(receiver) {
+        let clipped: Vec<Vec<Point3>> = []
+        for ring in rings {
+            for part in clip_shadow_components(ring, receiver, i) { clipped.push(move part.clone()) }
+        }
+        rings = move clipped
+    }
+    let projected: Vec<Vec<Point3>> = []
+    for ring in rings {
+        let outline: Vec<Point3> = []
+        for p in ring { push_ring_vertex(mut outline, project_shadow(receiver, p)) }
+        remove_ring_closure(mut outline)
+        if !outline.is_empty() { projected.push(move outline) }
+    }
+    projected
+}
+
+priv fn shadow_segment(a: Point3, b: Point3, receiver: ShadowReceiver) -> Vec<Point3> needs { Tolerance } {
+    let lo = 0.0
+    let hi = 1.0
+    for i in 0..shadow_boundary_count(receiver) {
+        let da = shadow_halfspace(receiver, a, i)
+        let db = shadow_halfspace(receiver, b, i)
+        if da < 0.0 && db < 0.0 { return [] }
+        if da < 0.0 { lo = std.f64.max(lo, da / (da - db)) }
+        if db < 0.0 { hi = std.f64.min(hi, da / (da - db)) }
+    }
+    let points: Vec<Point3> = []
+    if lo <= hi {
+        push_ring_vertex(mut points, project_shadow(receiver, point_lerp(a, b, lo)))
+        push_ring_vertex(mut points, project_shadow(receiver, point_lerp(a, b, hi)))
+    }
+    points
+}
+
+priv fn emit_shadow_ray(id: str, step: str, p: Point3, q: Point3, real: bool) -> () needs { Construction, Tolerance } {
+    if point_dist(p, q) > Tolerance.pos_eps() {
+        emit_three_view_segment(id, step, .LightRay, p, q, if real { .Solid } else { .Dashed })
+    }
+}
+
+priv fn shadow_point_rays(id: str, p: Point3, light: Vec3) -> str needs { Construction, Tolerance } {
+    let best = std.f64.INFINITY
+    let h = shadow_receiver(light, true)
+    let v = shadow_receiver(light, false)
+    let receivers = [h, v]
+    for receiver in receivers {
+        if std.f64.abs(receiver.component) <= Tolerance.ang_eps() { continue }
+        let t = shadow_parameter(receiver, p)
+        if t >= 0.0 && shadow_halfspace(receiver, p, 1) >= -Tolerance.pos_eps() {
+            best = std.f64.min(best, t)
+        }
+    }
+    let detail = "No forward hit"
+    for receiver in receivers {
+        if std.f64.abs(receiver.component) <= Tolerance.ang_eps() { continue }
+        let t = shadow_parameter(receiver, p)
+        let hit = project_shadow(receiver, p)
+        let on_lt = hit.y == 0.0 && hit.z == 0.0
+        let real = t >= 0.0 && (t == best || (on_lt && std.f64.abs(t - best) <= Tolerance.pos_eps())) &&
+            shadow_halfspace(receiver, p, 1) >= -Tolerance.pos_eps()
+        let suffix = if receiver.horizontal { "h" } else { "v" }
+        emit_shadow_ray("ray.${id}.$suffix", "rays", p, hit, real)
+        if real {
+            let plane = if receiver.horizontal { "Π₁" } else { "Π₂" }
+            detail = if hit.y == 0.0 && hit.z == 0.0 { "LT at ${format_point(hit)}" } else { "$plane at ${format_point(hit)}" }
+            measure("hit.${id}.${suffix}.x", "shadow", "$id shadow x", hit.x, "")
+            measure("hit.${id}.${suffix}.y", "shadow", "$id shadow y", hit.y, "")
+            measure("hit.${id}.${suffix}.z", "shadow", "$id shadow z", hit.z, "")
+        }
+    }
+    "$id · $detail"
+}
+
+priv fn shadow_outline(subject: ShadowSubject, receiver: ShadowReceiver) -> Vec<Vec<Point3>> needs { Tolerance } {
+    if std.f64.abs(receiver.component) <= Tolerance.ang_eps() { return [] }
+    match subject {
+        .Point { p } => [move shadow_segment(p, p, receiver)],
+        .Segment { a, b } => [move shadow_segment(a, b, receiver)],
+        .Polygon { vertices } => shadow_polygon(vertices, receiver),
+        .Pyramid { base_center, radius, sides, apex } => {
+            let base = regular_ring(base_center, radius, sides)
+            let points = shadow_ring(base, receiver)
+            for i in 0..sides {
+                let face = [base[i], base[(i + 1) % sides], apex]
+                for p in shadow_ring(face, receiver) { push_distinct_point(mut points, p) }
+            }
+            let normal = if receiver.horizontal { UnitVec3 { x: 0.0, y: 0.0, z: 1.0 } } else { UnitVec3 { x: 0.0, y: 1.0, z: 0.0 } }
+            [move planar_hull(mut points, normal)]
+        }
+    }
+}
+
+priv fn emit_shadow_part(id: str, points: [Point3], horizontal: bool) -> f64 needs { Construction, Tolerance } {
+    let attachment = if horizontal { VertexAttachment.FoldingHorizontal } else { VertexAttachment.FixedFrontal }
+    let receiver = if horizontal { "Π₁" } else { "Π₂" }
+    let (_, area) = polygon_metrics(points)
+    if area > Tolerance.pos_eps() * Tolerance.pos_eps() {
+        emit_filled_outline(id, "shadow", .Shadow, points, attachment, 0, 0.22)
+    } else if points.len() > 0 {
+        let lo = points[0]
+        let hi = points[0]
+        for p in points {
+            let coord = if horizontal { p.y } else { p.z }
+            let low_coord = if horizontal { lo.y } else { lo.z }
+            let high_coord = if horizontal { hi.y } else { hi.z }
+            if p.x < lo.x || (p.x == lo.x && coord < low_coord) { lo = p }
+            if p.x > hi.x || (p.x == hi.x && coord > high_coord) { hi = p }
+        }
+        if point_dist(lo, hi) <= Tolerance.pos_eps() {
+            let vertex = Construction.push_vertex(scene_vertex(lo, attachment, 0))
+            scene_point(id, "shadow", receiver, .Shadow, vertex, 5.0)
+        } else {
+            styled_attached_segment(id, "shadow", .Shadow, lo, hi, attachment, 0, .Solid)
+        }
+    }
+    area
+}
+
+priv fn emit_shadow_outline(rings: [Vec<Point3>], horizontal: bool) -> f64 needs { Construction, Tolerance } {
+    let suffix = if horizontal { "h" } else { "v" }
+    let receiver = if horizontal { "Π₁" } else { "Π₂" }
+    let area = 0.0
+    for i in 0..rings.len() {
+        let id = if i == 0 { "shadow.$suffix" } else { "shadow.$suffix.${i}" }
+        area += emit_shadow_part(id, rings[i], horizontal)
+    }
+    measure("shadow.area.$suffix", "shadow", "Shadow area on $receiver", area, "units²")
+    area
+}
+
+@derive(Copy)
+priv struct LTInterval {
+    start: f64,
+    end: f64
+}
+
+priv fn shadow_lt_intervals(mut intervals: Vec<LTInterval>, rings: [Vec<Point3>]) -> () {
+    for ring in rings {
+        for i in 0..ring.len() {
+            let p = ring[i]
+            if p.y == 0.0 && p.z == 0.0 {
+                let q = ring[(i + 1) % ring.len()]
+                let x = if q.y == 0.0 && q.z == 0.0 { q.x } else { p.x }
+                intervals.push(LTInterval { start: std.f64.min(p.x, x), end: std.f64.max(p.x, x) })
+            }
+        }
+    }
+}
+
+priv fn emit_shadow_lt(h: [Vec<Point3>], v: [Vec<Point3>]) -> str needs { Construction, Tolerance } {
+    let intervals: Vec<LTInterval> = []
+    shadow_lt_intervals(mut intervals, h)
+    shadow_lt_intervals(mut intervals, v)
+    if intervals.is_empty() { return "The shadow does not reach LT." }
+    intervals.sort_by { (a: LTInterval, b: LTInterval) -> Ordering =>
+        if a.start < b.start { .Less } else if a.start > b.start { .Greater } else { .Equal }
+    }
+    let merged: Vec<LTInterval> = []
+    let current = intervals[0]
+    for i in 1..intervals.len() {
+        let next = intervals[i]
+        if next.start <= current.end + Tolerance.pos_eps() {
+            current.end = std.f64.max(current.end, next.end)
+        } else {
+            merged.push(current)
+            current = next
+        }
+    }
+    merged.push(current)
+
+    let detail: Vec<str> = []
+    for i in 0..merged.len() {
+        let span = merged[i]
+        let id = if i == 0 { "shadow.k" } else { "shadow.k.${i}" }
+        let measure_id = if i == 0 { "shadow.lt" } else { "shadow.lt.${i}" }
+        let start = Point3 { x: span.start, y: 0.0, z: 0.0 }
+        let vertex = Construction.push_vertex(scene_vertex(start, .FixedFrontal, 0))
+        scene_point(id, "shadow", "K", .Shadow, vertex, 5.0)
+        measure("${measure_id}.start", "shadow", "K · LT abscissa", span.start, "")
+        if span.end - span.start <= Tolerance.pos_eps() {
+            detail.push(move "K = ${format_point(start)}")
+        } else {
+            let end = Construction.push_vertex(scene_vertex(Point3 { x: span.end, y: 0.0, z: 0.0 }, .FixedFrontal, 0))
+            scene_point("${id}.end", "shadow", "K₂", .Shadow, end, 5.0)
+            measure("${measure_id}.end", "shadow", "K₂ · LT abscissa", span.end, "")
+            detail.push(move "LT interval [${clean_number(span.start)}, ${clean_number(span.end)}]")
+        }
+    }
+    "${std.text.join(detail, " · ")}."
+}
+
+priv fn emit_shadow_break_ray(id: str, a: Point3, b: Point3, light: Vec3) -> () needs { Construction, Tolerance } {
+    if std.f64.abs(light.z) <= Tolerance.ang_eps() || std.f64.abs(light.y) <= Tolerance.ang_eps() { return }
+    let da = shadow_lt_side(light, a)
+    let db = shadow_lt_side(light, b)
+    if (da < 0.0 && db > 0.0) || (da > 0.0 && db < 0.0) {
+        let p = point_lerp(a, b, da / (da - db))
+        let receiver = shadow_receiver(light, true)
+        if shadow_parameter(receiver, p) >= 0.0 {
+            emit_shadow_ray(id, "rays", p, project_shadow(receiver, p), true)
+        }
+    }
+}
+
+pub fn solve_cast_shadow(subject: ShadowSubject, light: Vec3) -> () needs { Tolerance, Construction } fails { GeomError } {
+    validate_finite_point(Point3 { x: light.x, y: light.y, z: light.z }, "light")?
+    let direction = normalize(light)?.as_vec()
+    let rays: Vec<str> = []
+    scene_step("given", 1, .Given, "Subject and light direction", "Light L = ${format_vector(light)}.")
+    match subject {
+        .Point { p } => {
+            validate_finite_point(p, "p")?
+            given_point("p", "given", "P", p)
+            rays.push(move shadow_point_rays("p", p, direction))
+        },
+        .Segment { a, b } => {
+            let _ = Line3.from_points(a, b)?
+            given_point("a", "given", "A", a)
+            given_point("b", "given", "B", b)
+            emit_three_view_segment("subject", "given", .Given, a, b, .Solid)
+            rays.push(move shadow_point_rays("a", a, direction))
+            rays.push(move shadow_point_rays("b", b, direction))
+            emit_shadow_break_ray("ray.k", a, b, direction)
+        },
+        .Polygon { vertices } => {
+            if vertices.len() < 3 { fail .OutOfRange { field: "vertices" } }
+            if vertices.len() > 16384 / 9 { fail .CapacityExceeded }
+            for i in 0..vertices.len() { validate_finite_point(vertices[i], "v${i}")? }
+            for i in 0..vertices.len() {
+                let id = "v${i}"
+                given_point(id, "given", "P${i + 1}", vertices[i])
+                rays.push(move shadow_point_rays(id, vertices[i], direction))
+                let next = vertices[(i + 1) % vertices.len()]
+                emit_shadow_break_ray("ray.k.${i}", vertices[i], next, direction)
+            }
+            emit_three_view_curve("subject", "given", .Given, vertices, true)
+        },
+        .Pyramid { base_center, radius, sides, apex } => {
+            validate_sides(sides)?
+            validate_axial_solid(base_center, apex, radius, "apex")?
+            emit_axial_wire(base_center, apex, radius, sides, true, "given")
+            let ring = regular_ring(base_center, radius, sides)
+            for i in 0..sides {
+                rays.push(move shadow_point_rays("v${i}", ring[i], direction))
+                emit_shadow_break_ray("ray.k.base.${i}", ring[i], ring[(i + 1) % sides], direction)
+                emit_shadow_break_ray("ray.k.edge.${i}", ring[i], apex, direction)
+            }
+            rays.push(move shadow_point_rays("apex", apex, direction))
+        }
+    }
+    let h = shadow_outline(subject, shadow_receiver(direction, true))
+    let v = shadow_outline(subject, shadow_receiver(direction, false))
+    let ray_detail = if rays.len() <= 8 { std.text.join(rays, " · ") } else { "${rays.len()} vertex rays tested against Π₁ and Π₂." }
+    scene_step("rays", 2, .Project, "Follow the first eligible ray hit", "$ray_detail. Dashed rays are virtual.")
+    let area_h = emit_shadow_outline(h, true)
+    let area_v = emit_shadow_outline(v, false)
+    let lt = emit_shadow_lt(h, v)
+    let detail = "Π₁ area ${clean_number(area_h)}, Π₂ area ${clean_number(area_v)}. $lt"
+    scene_step("shadow", 3, .Result, "Cast shadow", detail)
+    Construction.set_status_summary(move detail)
+}

@@ -1,0 +1,230 @@
+namespace mongd
+
+@derive(Copy)
+priv struct LineParameters {
+    origin: Point3,
+    direction: Vec3,
+    length: f64
+}
+
+priv fn line_at(line: LineParameters, t: f64) -> Point3 {
+    point_add(line.origin, vec_scale(line.direction, t))
+}
+
+priv fn quadratic_roots(a: f64, b: f64, c: f64) -> Vec<f64> {
+    // The coefficients describe a*t² + 2*b*t + c.
+    if a == 0.0 {
+        if b == 0.0 { return [] }
+        return [-c / (2.0 * b)]
+    }
+    let scale = std.f64.max(std.f64.abs(a), std.f64.max(std.f64.abs(b), std.f64.abs(c)))
+    let aa = a / scale
+    let bb = b / scale
+    let cc = c / scale
+    let discriminant = bb * bb - aa * cc
+    let roundoff = 0.000000000000008 * (bb * bb + std.f64.abs(aa * cc))
+    if discriminant < -roundoff { return [] }
+    if std.f64.abs(discriminant) <= roundoff { return [-bb / aa] }
+    let root = std.f64.sqrt(discriminant)
+    let q = -bb - if bb >= 0.0 { root } else { -root }
+    let first = q / aa
+    let second = cc / q
+    if first < second { [first, second] } else { [second, first] }
+}
+
+priv fn round_coefficient(value: f64, scale: f64) -> f64 {
+    if std.f64.abs(value) <= 0.000000000000008 * scale { 0.0 } else { value }
+}
+
+priv fn axial_piercing(line: LineParameters, base: Point3, top: Point3, radius: f64, cone: bool) -> (Vec<f64>, bool) needs { Tolerance } {
+    let axis = point_sub(top, base)
+    let local = point_sub(line.origin, base)
+    let radial = axial_radial(local, axis)
+    let delta = axial_radial(line.direction, axis)
+    let height = local.z / axis.z
+    let rise = line.direction.z / axis.z
+    let r0 = if cone { radius * (1.0 - height) } else { radius }
+    let rd = if cone { -radius * rise } else { 0.0 }
+    let aa = vec_norm_sq(delta)
+    let bb = vec_dot(radial, delta)
+    let cc = vec_norm_sq(radial)
+    let a = round_coefficient(aa - rd * rd, aa + rd * rd)
+    let b = round_coefficient(bb - r0 * rd, vec_norm(radial) * vec_norm(delta) + std.f64.abs(r0 * rd))
+    let c = round_coefficient(cc - r0 * r0, cc + r0 * r0)
+    let generator = a == 0.0 && b == 0.0 && c == 0.0
+    let points: Vec<f64> = []
+    let position_eps = Tolerance.pos_eps()
+    let h_eps = position_eps / std.f64.abs(axis.z)
+    let cap_parallel = std.f64.abs(line.direction.z) <= Tolerance.ang_eps() * line.length
+    if cap_parallel && (std.f64.abs(height) <= h_eps || (!cone && std.f64.abs(height - 1.0) <= h_eps)) {
+        let cap = quadratic_roots(aa, bb, cc - radius * radius)
+        return (cap.clone(), cap.len() == 2)
+    }
+    for t in quadratic_roots(a, b, c) {
+        let u = height + rise * t
+        if u >= -h_eps && u <= 1.0 + h_eps { points.push(t) }
+    }
+    if !cap_parallel {
+        let bottom = -height / rise
+        let upper = (1.0 - height) / rise
+        if vec_norm(vec_add(radial, vec_scale(delta, bottom))) <= radius + position_eps { points.push(bottom) }
+        let top_radius = if cone { 0.0 } else { radius }
+        if vec_norm(vec_add(radial, vec_scale(delta, upper))) <= top_radius + position_eps { points.push(upper) }
+    }
+    points.sort_by { (a: f64, b: f64) -> Ordering =>
+        if a < b { .Less } else if a > b { .Greater } else { .Equal }
+    }
+    let distinct: Vec<f64> = []
+    for t in points {
+        if distinct.is_empty() || (t - distinct[distinct.len() - 1]) * line.length > position_eps {
+            distinct.push(t)
+        }
+    }
+    (distinct, generator)
+}
+
+priv fn sphere_piercing(line: LineParameters, center: Point3, radius: f64) -> Vec<f64> {
+    let delta = point_sub(line.origin, center)
+    quadratic_roots(vec_norm_sq(line.direction), vec_dot(delta, line.direction), vec_norm_sq(delta) - radius * radius)
+}
+
+priv fn piercing_auxiliary(line: LineParameters, direction: Vec3, fallback: Vec3) -> Plane3 needs { Tolerance } fails { GeomError } {
+    let unit = normalize(line.direction)?
+    let normal = vec_cross(unit.as_vec(), direction)
+    if vec_norm(normal) <= Tolerance.ang_eps() * std.f64.max(1.0, vec_norm(direction)) {
+        normal = vec_cross(unit.as_vec(), fallback)
+    }
+    if vec_norm(normal) <= Tolerance.ang_eps() {
+        let (u, _) = plane_basis(unit)
+        normal = u.as_vec()
+    }
+    let n = normalize(normal)?
+    let p = line.origin
+    Plane3 { normal: n, d: -(n.x * p.x + n.y * p.y + n.z * p.z) }
+}
+
+priv fn draw_piercing_auxiliary(plane: Plane3, extent: f64, detail: str) -> () needs { Construction, Tolerance } {
+    scene_step("auxiliary", 2, .AuxiliaryPlane, "Auxiliary plane β through AB", "β is ${format_plane(plane)}. $detail")
+    emit_clipped_plane("beta.auxiliary", "auxiliary", "β", plane, extent * 0.8, .Auxiliary)
+    let traces = plane_traces(plane)
+    if traces.horizontal is .Finite { line } {
+        if clip_line_to_box(line, extent) is .Some(s) {
+            attached_segment("beta.trace.h", "auxiliary", .Auxiliary, s.a, s.b, .FoldingHorizontal, 0, "β₁")
+        }
+    }
+    if traces.frontal is .Finite { line } {
+        if clip_line_to_box(line, extent) is .Some(s) {
+            attached_segment("beta.trace.v", "auxiliary", .Auxiliary, s.a, s.b, .FixedFrontal, 0, "β₂")
+        }
+    }
+}
+
+priv fn draw_piercing_generators(line: LineParameters, base: Point3, top: Point3, radius: f64, cone: bool, extent: f64) -> () needs { Tolerance, Construction } fails { GeomError } {
+    let axis = point_sub(top, base)
+    let supporting_direction = if cone { point_sub(top, line.origin) } else { axis }
+    let auxiliary = piercing_auxiliary(line, supporting_direction, axis)?
+    let purpose = if cone { "It passes through the cone apex." } else { "It is parallel to the cylinder generators." }
+    draw_piercing_auxiliary(auxiliary, extent, purpose)
+    let angles = cut_ring_angles(base, radius, auxiliary)
+    for i in 0..angles.len() {
+        let bottom = radial_point(base, radius, angles[i])
+        let end = if cone { top } else { radial_point(top, radius, angles[i]) }
+        emit_three_view_segment("beta.generator.${i}", "aux_section", .Auxiliary, bottom, end, .Solid)
+    }
+    if angles.len() == 2 {
+        let a = radial_point(base, radius, angles[0])
+        let b = radial_point(base, radius, angles[1])
+        emit_three_view_segment("beta.base_chord", "aux_section", .Auxiliary, a, b, .Solid)
+        if !cone {
+            let a = radial_point(top, radius, angles[0])
+            let b = radial_point(top, radius, angles[1])
+            emit_three_view_segment("beta.top_chord", "aux_section", .Auxiliary, a, b, .Solid)
+        }
+    }
+    let detail = "${angles.len()} cutting generators. Base center ${format_point(base)}, radius ${clean_number(radius)}."
+    scene_step("aux_section", 3, .Intersect, "Intersect β with the solid", detail)
+}
+
+priv fn draw_sphere_piercing(line: LineParameters, center: Point3, radius: f64, extent: f64) -> () needs { Tolerance, Construction } fails { GeomError } {
+    let vertical = Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+    let auxiliary = piercing_auxiliary(line, vertical, Vec3 { x: 0.0, y: 1.0, z: 0.0 })?
+    draw_piercing_auxiliary(auxiliary, extent, "The projecting plane contains the complete line.")
+    if sphere_slice(center, radius, auxiliary) is .Some(slice) {
+        if slice.radius == 0.0 {
+            emit_three_view_point("beta.sphere.point", "aux_section", "Cβ", .Auxiliary, slice.center, 4.0)
+        } else {
+            let ring = circle_points(slice.center, slice.radius, auxiliary.normal, 96)
+            emit_three_view_curve("beta.sphere.circle", "aux_section", .Auxiliary, ring, true)
+        }
+        measure_coordinates("beta.center", "aux_section", "Cβ", slice.center)
+        measure("beta.radius", "aux_section", "Section radius", slice.radius, "")
+        scene_step("aux_section", 3, .Intersect, "Intersect β with the sphere", "Cβ = ${format_point(slice.center)}, rβ = ${clean_number(slice.radius)}.")
+    } else {
+        scene_step("aux_section", 3, .Intersect, "Intersect β with the sphere", "Center to β distance ${clean_number(std.f64.abs(plane_signed_dist(auxiliary, center)))} exceeds the radius ${clean_number(radius)}.")
+    }
+}
+
+pub fn solve_line_solid(a: Point3, b: Point3, solid: PierceSolid, extent: f64, mode: VisibilityMode) -> () needs { Tolerance, Construction } fails { GeomError } {
+    let _ = Line3.from_points(a, b)?
+    let direction = point_sub(b, a)
+    let line = LineParameters { origin: a, direction, length: vec_norm(direction) }
+    scene_step("given", 1, .Given, "Line AB and solid", "A = ${format_point(a)}, B = ${format_point(b)}. Use A + t(B − A).")
+    given_point("a", "given", "A", a)
+    given_point("b", "given", "B", b)
+    let (hits, overlap) = match solid {
+        .Cone { base_center, radius, apex } => {
+            validate_axial_solid(base_center, apex, radius, "apex")?
+            emit_axial_wire(base_center, apex, radius, 0, true, "given")
+            draw_piercing_generators(line, base_center, apex, radius, true, extent)?
+            axial_piercing(line, base_center, apex, radius, true)
+        },
+        .Cylinder { base_center, radius, axis_top } => {
+            validate_axial_solid(base_center, axis_top, radius, "top")?
+            emit_axial_wire(base_center, axis_top, radius, 0, false, "given")
+            draw_piercing_generators(line, base_center, axis_top, radius, false, extent)?
+            axial_piercing(line, base_center, axis_top, radius, false)
+        },
+        .Sphere { center, radius } => {
+            validate_finite_point(center, "center")?
+            validate_radius(radius)?
+            emit_sphere_wire(center, radius, "given")
+            draw_sphere_piercing(line, center, radius, extent)?
+            (sphere_piercing(line, center, radius), false)
+        }
+    }
+    let interior: Option<(f64, f64)> = .None
+    let detail = "Miss. The line has no boundary intersections."
+    if hits.len() > 0 {
+        let t1 = hits[0]
+        let p = line_at(line, t1)
+        emit_three_view_point("e1", "result", "E₁", .Result, p, 6.0)
+        measure("t1", "result", "t₁", t1, "")
+        measure_coordinates("e1", "result", "E₁", p)
+        if hits.len() == 1 {
+            detail = "Tangent. E₁ = ${format_point(p)}, t₁ = ${clean_number(t1)}."
+            measure("chord_length", "result", "Chord length", 0.0, "")
+        } else {
+            let t2 = hits[hits.len() - 1]
+            let q = line_at(line, t2)
+            let chord = point_dist(p, q)
+            let kind = if overlap { "BoundaryOverlap" } else { "Secant" }
+            detail = "$kind. E₁ = ${format_point(p)} at t₁ = ${clean_number(t1)}, E₂ = ${format_point(q)} at t₂ = ${clean_number(t2)}. |E₁E₂| = ${clean_number(chord)}."
+            emit_three_view_point("e2", "result", "E₂", .Result, q, 6.0)
+            measure("t2", "result", "t₂", t2, "")
+            measure_coordinates("e2", "result", "E₂", q)
+            measure("chord_length", "result", "Chord length |E₁E₂|", chord, "")
+            if !overlap && t1 < 1.0 && t2 > 0.0 { interior = .Some((t1, t2)) }
+        }
+    }
+    let visibility = if interior is .Some((entry, exit)) {
+        let lo = clean_number(std.f64.max(0.0, entry))
+        let hi = clean_number(std.f64.min(1.0, exit))
+        "AB is dashed inside the solid for t between $lo and $hi."
+    } else {
+        "AB has no span strictly inside the solid."
+    }
+    scene_step("visibility", 4, .ClassifyVisibility, "Visibility of AB", visibility)
+    emit_line_visibility_interval(a, b, interior, mode, "visibility")
+    scene_step("result", 5, .Result, "Piercing points", detail)
+    Construction.set_status_summary(move detail)
+}

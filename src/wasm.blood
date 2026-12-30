@@ -8,7 +8,10 @@ priv fn solve_problem(problem: ProblemSpec, extent: f64, mode: VisibilityMode) -
         .PointPlane { p, plane } => solve_point_plane(p, plane, extent, mode)?,
         .SkewDistance { a, b, c, d } => solve_skew_distance(a, b, c, d, extent, mode)?,
         .TrueShape { plane, vertices, axis, side } => solve_true_shape(plane, vertices, axis, side, extent, mode)?,
-        .Sandbox { points, lines, planes, constructions } => solve_sandbox(points, lines, planes, constructions, extent, mode)?
+        .Sandbox { points, lines, planes, constructions } => solve_sandbox(points, lines, planes, constructions, extent, mode)?,
+        .CastShadow { subject, light } => solve_cast_shadow(subject, light)?,
+        .SurfaceSection { solid, plane, axis, side } => solve_surface_section(solid, plane, axis, side, extent, mode)?,
+        .LineSolid { a, b, solid } => solve_line_solid(a, b, solid, extent, mode)?
     }
 }
 

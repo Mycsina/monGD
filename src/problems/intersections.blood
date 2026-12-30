@@ -4,12 +4,12 @@ priv fn emit_line_plane_result(id: str, step: str, line: Line3, plane: Plane3) -
     let angle = std.f64.asin(std.f64.min(1.0, std.f64.abs(vec_dot(line.dir.as_vec(), plane.normal.as_vec()))))
     measure("${id}.angle", step, "Line–plane angle", degrees(angle), "deg")
     match intersect_line_plane(line, plane) {
-        .Point { p, .. } => {
+        .Point { p, t } => {
             emit_hinged_point(id, step, "I", p, .Result, 6.0)
             measure("${id}.x", step, "I (x)", p.x, "")
             measure("${id}.y", step, "I (y)", p.y, "")
             measure("${id}.z", step, "I (z)", p.z, "")
-            "Piercing point I = (${format_f64_2(p.x)}, ${format_f64_2(p.y)}, ${format_f64_2(p.z)})."
+            "I = ${format_point(p)} at distance ${clean_number(t)} along r from A. Line–plane angle ${clean_number(degrees(angle))}°."
         },
         .Parallel => "Parallel. The line has no piercing point.",
         .Contained => "Contained. Every point on the line belongs to the plane."
@@ -19,7 +19,7 @@ priv fn emit_line_plane_result(id: str, step: str, line: Line3, plane: Plane3) -
 pub fn solve_line_plane(a: Point3, b: Point3, plane_input: PlaneInput, extent: f64, mode: VisibilityMode) -> () needs { Tolerance, Construction } fails { GeomError } {
     let line = Line3.from_points(a, b)?
     let plane = Plane3.from_input(plane_input)?
-    scene_step("given", 1, .Given, "Given line r and plane α", "Project r = AB and draw the traces of α.")
+    scene_step("given", 1, .Given, "Given line r and plane α", "A = ${format_point(a)}, B = ${format_point(b)}. α is ${format_plane(plane)}.")
     given_point("a", "given", "A", a)
     given_point("b", "given", "B", b)
     emit_monge_line_clipped("r", "given", line, extent, mode, .Given, 2.0)
@@ -32,12 +32,12 @@ pub fn solve_line_plane(a: Point3, b: Point3, plane_input: PlaneInput, extent: f
     let unit = normalize(normal)?
     let auxiliary = Plane3 { normal: unit, d: -vec_dot(unit.as_vec(), point_sub(a, Point3 { x: 0.0, y: 0.0, z: 0.0 })) }
     let detail = if vertical { "Use a frontally projecting plane through the vertical line." } else { "Use a vertically projecting plane containing r and its plan projection." }
-    scene_step("auxiliary", 2, .AuxiliaryPlane, "Projecting plane β", detail)
+    scene_step("auxiliary", 2, .AuxiliaryPlane, "Projecting plane β", "$detail β is ${format_plane(auxiliary)}.")
     emit_clipped_plane("beta.auxiliary", "auxiliary", "β", auxiliary, extent * 0.65, .Auxiliary)
 
     match intersect_plane_plane(plane, auxiliary) {
         .Line { line: s } => {
-            scene_step("common", 3, .Intersect, "Intersection line s = α ∩ β", "The piercing point must lie on both r and s.")
+            scene_step("common", 3, .Intersect, "Intersection line s = α ∩ β", "s passes through ${format_point(s.origin)} with direction ${format_vector(s.dir.as_vec())}.")
             emit_monge_line_clipped("s", "common", s, extent, mode, .Auxiliary, 1.8)
         },
         .Parallel => scene_step("common", 3, .Intersect, "Parallel planes α and β", "There is no common line."),
@@ -45,7 +45,7 @@ pub fn solve_line_plane(a: Point3, b: Point3, plane_input: PlaneInput, extent: f
     }
     let result = emit_line_plane_result("i", "piercing", line, plane)
     scene_step("piercing", 4, .Intersect, "Locate I = r ∩ α", result)
-    scene_step("result", 5, .Result, "Visibility and result", "The line projections show visibility across the reference planes.")
+    scene_step("result", 5, .Result, "Visibility and result", result)
     Construction.set_status_summary(move result)
 }
 
@@ -57,7 +57,7 @@ priv fn emit_plane_plane_result(id: str, step: str, a: Plane3, b: Plane3, extent
     match intersect_plane_plane(a, b) {
         .Line { line } => {
             emit_monge_line_clipped(id, step, line, extent, mode, .Result, 2.4)
-            "The two planes intersect in line i."
+            "i passes through ${format_point(line.origin)} with direction ${format_vector(line.dir.as_vec())}. Dihedral angle ${clean_number(degrees(angle))}°."
         },
         .Parallel => "Parallel planes. There is no intersection.",
         .Coincident => "Coincident planes. Every point of either plane is common."
@@ -69,9 +69,9 @@ priv fn emit_common_trace(id: str, step: str, result: PlanePlaneResult, alpha: T
     let reference = if horizontal { UnitVec3 { x: 0.0, y: 0.0, z: 1.0 } } else { UnitVec3 { x: 0.0, y: 1.0, z: 0.0 } }
     let label = if horizontal { "H" } else { "V" }
     match intersect_line_plane(line, Plane3 { normal: reference, d: 0.0 }) {
-        .Point { p, .. } => {
+        .Point { p, t } => {
             emit_trace_point(id, step, label, p, horizontal)
-            if alpha is .Finite { .. } && beta is .Finite { .. } { "The two traces meet at $label." } else { "$label is the common line's reference-plane crossing." }
+            if alpha is .Finite { .. } && beta is .Finite { .. } { "The traces meet at $label = ${format_point(p)}." } else { "$label = ${format_point(p)}, at distance ${clean_number(t)} along the common line from its origin." }
         },
         .Parallel => "There is no finite crossing. Use the analytical common line.",
         .Contained => "The common line lies in the reference plane, so there is no unique crossing."
@@ -81,7 +81,7 @@ priv fn emit_common_trace(id: str, step: str, result: PlanePlaneResult, alpha: T
 pub fn solve_plane_plane(alpha_input: PlaneInput, beta_input: PlaneInput, extent: f64, mode: VisibilityMode) -> () needs { Tolerance, Construction } fails { GeomError } {
     let alpha = Plane3.from_input(alpha_input)?
     let beta = Plane3.from_input(beta_input)?
-    scene_step("given", 1, .Given, "Given planes α and β", "Draw the horizontal and frontal traces of both planes.")
+    scene_step("given", 1, .Given, "Given planes α and β", "α is ${format_plane(alpha)}. β is ${format_plane(beta)}.")
     emit_plane_traces_and_handles("alpha", "α", alpha_input, alpha, extent, "given")
     emit_plane_traces_and_handles("beta", "β", beta_input, beta, extent, "given")
     let a = plane_traces(alpha)

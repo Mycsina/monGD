@@ -178,6 +178,67 @@ priv fn edit_sandbox(points: Vec<SandboxPoint>, lines: Vec<SandboxLine>, planes:
     .Sandbox { points: updated_points, lines: lines.clone(), planes: updated_planes, constructions: constructions.clone() }
 }
 
+priv fn edit_ground_base(base: Point3, edit: HandleEdit) -> Point3 {
+    if edit.handle_id == "base.plan" { Point3 { x: edit.x, y: -edit.v, z: 0.0 } } else { base }
+}
+
+priv fn matches_axial_handle(top: str, id: str) -> bool {
+    id == "base.plan" || matches_point_handle(top, id)
+}
+
+priv fn edit_shadow_subject(subject: ShadowSubject, edit: HandleEdit) -> ShadowSubject fails { GeomError } {
+    let id = edit.handle_id
+    match subject {
+        .Point { p } if matches_point_handle("p", id) => .Point { p: edit_point("p", p, edit) },
+        .Segment { a, b } if matches_point_handle("a", id) || matches_point_handle("b", id) =>
+            .Segment { a: edit_point("a", a, edit), b: edit_point("b", b, edit) },
+        .Pyramid { base_center, radius, sides, apex } if matches_axial_handle("apex", id) =>
+            .Pyramid { base_center: edit_ground_base(base_center, edit), radius, sides, apex: edit_point("apex", apex, edit) },
+        .Polygon { vertices } => {
+            let updated: Vec<Point3> = []
+            let matched = false
+            for i in 0..vertices.len() {
+                let prefix = "v${i}"
+                matched = matched || matches_point_handle(prefix, id)
+                updated.push(edit_point(prefix, vertices[i], edit))
+            }
+            if !matched { fail .InvalidReference { id: id.clone() } }
+            .Polygon { vertices: updated }
+        },
+        _ => fail .InvalidReference { id: id.clone() }
+    }
+}
+
+priv fn edit_section_solid(solid: SectionSolid, edit: HandleEdit) -> SectionSolid fails { GeomError } {
+    let id = edit.handle_id
+    match solid {
+        .Cone { base_center, radius, apex } if matches_axial_handle("apex", id) =>
+            .Cone { base_center: edit_ground_base(base_center, edit), radius, apex: edit_point("apex", apex, edit) },
+        .Cylinder { base_center, radius, axis_top } if matches_axial_handle("top", id) =>
+            .Cylinder { base_center: edit_ground_base(base_center, edit), radius, axis_top: edit_point("top", axis_top, edit) },
+        .Sphere { center, radius } if matches_point_handle("center", id) =>
+            .Sphere { center: edit_point("center", center, edit), radius },
+        .Pyramid { base_center, radius, sides, apex } if matches_axial_handle("apex", id) =>
+            .Pyramid { base_center: edit_ground_base(base_center, edit), radius, sides, apex: edit_point("apex", apex, edit) },
+        .Prism { base_center, radius, sides, axis_top } if matches_axial_handle("top", id) =>
+            .Prism { base_center: edit_ground_base(base_center, edit), radius, sides, axis_top: edit_point("top", axis_top, edit) },
+        _ => fail .InvalidReference { id: id.clone() }
+    }
+}
+
+priv fn edit_pierce_solid(solid: PierceSolid, edit: HandleEdit) -> PierceSolid fails { GeomError } {
+    let id = edit.handle_id
+    match solid {
+        .Cone { base_center, radius, apex } if matches_axial_handle("apex", id) =>
+            .Cone { base_center: edit_ground_base(base_center, edit), radius, apex: edit_point("apex", apex, edit) },
+        .Cylinder { base_center, radius, axis_top } if matches_axial_handle("top", id) =>
+            .Cylinder { base_center: edit_ground_base(base_center, edit), radius, axis_top: edit_point("top", axis_top, edit) },
+        .Sphere { center, radius } if matches_point_handle("center", id) =>
+            .Sphere { center: edit_point("center", center, edit), radius },
+        _ => fail .InvalidReference { id: id.clone() }
+    }
+}
+
 pub fn apply_handle_edit(problem: ProblemSpec, edit: HandleEdit) -> ProblemSpec needs { Tolerance } fails { GeomError } {
     if !std.f64.is_finite(edit.x) || !std.f64.is_finite(edit.v) {
         fail .NonFinite { field: "edit" }
@@ -199,6 +260,21 @@ pub fn apply_handle_edit(problem: ProblemSpec, edit: HandleEdit) -> ProblemSpec 
             .SkewDistance { a: edit_point("a", a, edit), b: edit_point("b", b, edit), c: edit_point("c", c, edit), d: edit_point("d", d, edit) },
         .TrueShape { plane, vertices, axis, side } => edit_true_shape(plane, vertices, axis, side, edit)?,
         .Sandbox { points, lines, planes, constructions } => edit_sandbox(points, lines, planes, constructions, edit)?,
+        .CastShadow { subject, light } => .CastShadow { subject: edit_shadow_subject(subject, edit)?, light },
+        .SurfaceSection { solid, plane, axis, side } => {
+            if matches_plane_handle("plane", plane, id) {
+                .SurfaceSection { solid: solid.clone(), plane: edit_plane("plane", plane, edit)?, axis, side }
+            } else {
+                .SurfaceSection { solid: edit_section_solid(solid, edit)?, plane, axis, side }
+            }
+        },
+        .LineSolid { a, b, solid } => {
+            if matches_point_handle("a", id) || matches_point_handle("b", id) {
+                .LineSolid { a: edit_point("a", a, edit), b: edit_point("b", b, edit), solid }
+            } else {
+                .LineSolid { a, b, solid: edit_pierce_solid(solid, edit)? }
+            }
+        },
         _ => fail .InvalidReference { id: id.clone() }
     }
 }

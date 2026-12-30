@@ -1,0 +1,331 @@
+namespace mongd
+
+priv struct CircularCut {
+    base: Point3,
+    top: Point3,
+    radius: f64,
+    plane: Plane3,
+    cone: bool
+}
+
+priv struct SectionProfile {
+    kind: str,
+    detail: str,
+    points: Vec<Point3>,
+    cap_chords: Vec<Segment3>
+}
+
+priv fn section_profile(kind: str, detail: str, move points: Vec<Point3>) -> SectionProfile {
+    SectionProfile { kind: kind.clone(), detail: detail.clone(), points, cap_chords: [] }
+}
+
+priv fn empty_section() -> SectionProfile {
+    section_profile("NoIntersection", "The plane misses the finite solid.", move [])
+}
+
+priv fn circle_plane_angles(cosine: f64, sine: f64, offset: f64) -> Vec<f64> needs { Tolerance } {
+    let magnitude = vec_norm(Vec3 { x: cosine, y: sine, z: 0.0 })
+    if magnitude <= Tolerance.pos_eps() { return [] }
+    if std.f64.abs(offset) > magnitude + Tolerance.pos_eps() { return [] }
+    let phase = std.f64.atan2(sine, cosine)
+    let spread = std.f64.acos(std.f64.clamp(-offset / magnitude, -1.0, 1.0))
+    let angles: Vec<f64> = [wrap_section_angle(phase + spread)]
+    if spread > Tolerance.ang_eps() && std.f64.PI - spread > Tolerance.ang_eps() {
+        angles.push(wrap_section_angle(phase - spread))
+    }
+    angles
+}
+
+priv fn wrap_section_angle(angle: f64) -> f64 {
+    if angle < 0.0 { angle + FULL_TURN } else if angle >= FULL_TURN { angle - FULL_TURN } else { angle }
+}
+
+priv fn cut_ring_angles(center: Point3, radius: f64, plane: Plane3) -> Vec<f64> needs { Tolerance } {
+    circle_plane_angles(radius * plane.normal.x, radius * plane.normal.y, plane_signed_dist(plane, center))
+}
+
+priv fn circle_cap_chord(center: Point3, radius: f64, plane: Plane3) -> Option<Segment3> needs { Tolerance } {
+    let angles = cut_ring_angles(center, radius, plane)
+    if angles.len() != 2 { return .None }
+    .Some(Segment3 { a: radial_point(center, radius, angles[0]), b: radial_point(center, radius, angles[1]) })
+}
+
+priv fn cut_point(cut: CircularCut, angle: f64) -> Option<Point3> needs { Tolerance } {
+    let a = radial_point(cut.base, cut.radius, angle)
+    let b = if cut.cone { cut.top } else { radial_point(cut.top, cut.radius, angle) }
+    let da = plane_signed_dist(cut.plane, a)
+    let db = plane_signed_dist(cut.plane, b)
+    let epsilon = Tolerance.pos_eps()
+    if std.f64.abs(da) <= epsilon { return .Some(project_point_onto_plane(a, cut.plane).0) }
+    if std.f64.abs(db) <= epsilon { return .Some(project_point_onto_plane(b, cut.plane).0) }
+    if (da > 0.0) == (db > 0.0) { return .None }
+    .Some(point_lerp(a, b, da / (da - db)))
+}
+
+priv fn sample_circular_cut(cut: CircularCut) -> Vec<Point3> needs { Tolerance } {
+    let events: Vec<f64> = [0.0, FULL_TURN]
+    let base_events = cut_ring_angles(cut.base, cut.radius, cut.plane)
+    for angle in base_events { events.push(angle) }
+    if cut.cone {
+        let n = cut.plane.normal
+        let denominator = plane_signed_dist(cut.plane, cut.base) - plane_signed_dist(cut.plane, cut.top)
+        for angle in circle_plane_angles(cut.radius * n.x, cut.radius * n.y, denominator) { events.push(angle) }
+    } else {
+        for angle in cut_ring_angles(cut.top, cut.radius, cut.plane) { events.push(angle) }
+    }
+    events.sort_by { (a: f64, b: f64) -> Ordering =>
+        if a < b { .Less } else if a > b { .Greater } else { .Equal }
+    }
+    let points: Vec<Point3> = []
+    for i in 0..events.len() {
+        let angle = events[i]
+        if cut_point(cut, angle) is .Some(p) { push_distinct_point(mut points, p) }
+        if i + 1 == events.len() { break }
+        let end = events[i + 1]
+        if end - angle <= Tolerance.ang_eps() { continue }
+        if cut_point(cut, (angle + end) / 2.0) is .Some(_) {
+            let count = (128.0 * (end - angle) / FULL_TURN).to_u64() + 2
+            for j in 1..count {
+                let t = j.to_f64() / count.to_f64()
+                if cut_point(cut, std.f64.lerp(angle, end, t)) is .Some(p) {
+                    points.push(p)
+                }
+            }
+        }
+    }
+    planar_hull(mut points, cut.plane.normal)
+}
+
+priv fn axial_radial(v: Vec3, axis: Vec3) -> Vec3 {
+    let u = v.z / axis.z
+    Vec3 { x: v.x - u * axis.x, y: v.y - u * axis.y, z: 0.0 }
+}
+
+priv fn circular_quadratic(cut: CircularCut, axis: Vec3, a: Vec3, b: Vec3) -> f64 {
+    let radial = vec_dot(axial_radial(a, axis), axial_radial(b, axis))
+    if !cut.cone { return radial }
+    radial - (cut.radius * a.z / axis.z) * (cut.radius * b.z / axis.z)
+}
+
+priv fn circular_section_kind(cut: CircularCut, axis: Vec3, relation: f64) -> str needs { Tolerance } {
+    let (u, v) = plane_basis(cut.plane.normal)
+    let uu = circular_quadratic(cut, axis, u.as_vec(), u.as_vec())
+    let vv = circular_quadratic(cut, axis, v.as_vec(), v.as_vec())
+    let uv = circular_quadratic(cut, axis, u.as_vec(), v.as_vec())
+    let tolerance = Tolerance.ang_eps() * std.f64.max(1.0, std.f64.max(std.f64.abs(uu), std.f64.abs(vv)))
+    if cut.cone && std.f64.abs(relation) <= Tolerance.pos_eps() { "Parabola" }
+    else if cut.cone && relation < 0.0 { "Hyperbola" }
+    else if std.f64.abs(uu - vv) <= tolerance && std.f64.abs(uv) <= tolerance { "Circle" }
+    else { "Ellipse" }
+}
+
+priv fn cone_generators(cut: CircularCut) -> SectionProfile needs { Tolerance } {
+    let p = project_point_onto_plane(cut.top, cut.plane).0
+    let angles = cut_ring_angles(cut.base, cut.radius, cut.plane)
+    let points: Vec<Point3> = [p]
+    for angle in angles {
+        points.push(radial_point(cut.base, cut.radius, angle))
+    }
+    if points.len() == 1 { return section_profile("ApexPoint", "Only the apex lies in the cutting plane.", move points) }
+    if points.len() == 2 { return section_profile("TangentGenerator", "The cutting plane contains one generator through the apex.", move points) }
+    let chord = Segment3 { a: points[1], b: points[2] }
+    let profile = section_profile("TwoGenerators", "Two generators meet at the apex and the base chord closes the section.", move points)
+    profile.cap_chords.push(chord)
+    profile
+}
+
+priv fn cylinder_generators(cut: CircularCut) -> SectionProfile needs { Tolerance } {
+    let angles = cut_ring_angles(cut.base, cut.radius, cut.plane)
+    if angles.is_empty() { return empty_section() }
+    let a = radial_point(cut.base, cut.radius, angles[0])
+    let b = radial_point(cut.top, cut.radius, angles[0])
+    if angles.len() == 1 { return section_profile("TangentGenerator", "One generator lies in the axis-parallel plane.", move [a, b]) }
+    let c = radial_point(cut.top, cut.radius, angles[1])
+    let d = radial_point(cut.base, cut.radius, angles[1])
+    let profile = section_profile("TwoGenerators", "The two generators are joined by the two cap chords.", move [a, b, c, d])
+    profile.cap_chords.push(Segment3 { a, b: d })
+    profile.cap_chords.push(Segment3 { a: b, b: c })
+    profile
+}
+
+priv fn axial_circular_section(cut: CircularCut) -> SectionProfile needs { Tolerance } {
+    let axis = point_sub(cut.top, cut.base)
+    let n = cut.plane.normal.as_vec()
+    let along = std.f64.abs(vec_dot(n, axis))
+    let radial = cut.radius * vec_norm(Vec3 { x: n.x, y: n.y, z: 0.0 })
+    if cut.cone && std.f64.abs(plane_signed_dist(cut.plane, cut.top)) <= Tolerance.pos_eps() { return cone_generators(cut) }
+    if !cut.cone && along <= Tolerance.pos_eps() { return cylinder_generators(cut) }
+
+    let points = sample_circular_cut(cut)
+    if points.is_empty() { return empty_section() }
+    let kind = circular_section_kind(cut, axis, along - radial)
+    let profile = section_profile(kind, "The generator–plane intersection is evaluated between analytical rim and denominator events.", move points)
+    if circle_cap_chord(cut.base, cut.radius, cut.plane) is .Some(chord) { profile.cap_chords.push(chord) }
+    if !cut.cone && circle_cap_chord(cut.top, cut.radius, cut.plane) is .Some(chord) { profile.cap_chords.push(chord) }
+    profile
+}
+
+@derive(Copy)
+priv struct SphereSlice {
+    center: Point3,
+    distance: f64,
+    radius: f64
+}
+
+priv fn sphere_slice(center: Point3, radius: f64, plane: Plane3) -> Option<SphereSlice> needs { Tolerance } {
+    let (foot, signed) = project_point_onto_plane(center, plane)
+    let distance = std.f64.abs(signed)
+    let gap = radius - distance
+    if gap < -Tolerance.pos_eps() { return .None }
+    let r = if gap <= Tolerance.pos_eps() { 0.0 } else { std.f64.sqrt(gap * (radius + distance)) }
+    .Some(SphereSlice { center: foot, distance, radius: r })
+}
+
+priv fn measure_coordinates(id: str, step: str, label: str, p: Point3) -> () needs { Construction } {
+    measure("${id}.x", step, "$label x", p.x, "")
+    measure("${id}.y", step, "$label y", p.y, "")
+    measure("${id}.z", step, "$label z", p.z, "")
+}
+
+priv fn sphere_section(center: Point3, radius: f64, plane: Plane3) -> SectionProfile needs { Tolerance, Construction } {
+    let .Some(slice) = sphere_slice(center, radius, plane) else {
+        measure("section.center_distance", "section", "Center to plane", std.f64.abs(plane_signed_dist(plane, center)), "")
+        return empty_section()
+    }
+    measure_coordinates("section.center", "section", "Cₛ", slice.center)
+    measure("section.radius", "section", "Section radius rₛ", slice.radius, "")
+    measure("section.center_distance", "section", "Center to plane", slice.distance, "")
+    let detail = "Cₛ = ${format_point(slice.center)}, rₛ = ${clean_number(slice.radius)}, distance to plane = ${clean_number(slice.distance)}."
+    if slice.radius == 0.0 { return section_profile("TangentPoint", detail, move [slice.center]) }
+    let points = circle_points(slice.center, slice.radius, plane.normal, 128)
+    section_profile("Circle", detail, move points)
+}
+
+priv fn section_ring_edge(mut points: Vec<Point3>, a: Point3, b: Point3, plane: Plane3) -> () needs { Tolerance } {
+    let da = plane_signed_dist(plane, a)
+    let db = plane_signed_dist(plane, b)
+    let epsilon = Tolerance.pos_eps()
+    if std.f64.abs(da) <= epsilon { push_distinct_point(mut points, project_point_onto_plane(a, plane).0) }
+    if std.f64.abs(db) <= epsilon { push_distinct_point(mut points, project_point_onto_plane(b, plane).0) }
+    if (da > epsilon && db < -epsilon) || (da < -epsilon && db > epsilon) {
+        push_distinct_point(mut points, point_lerp(a, b, da / (da - db)))
+    }
+}
+
+priv fn polyhedral_section(base: Point3, top: Point3, radius: f64, sides: u64, pointed: bool, plane: Plane3) -> SectionProfile needs { Tolerance } {
+    let lower = regular_ring(base, radius, sides)
+    let upper = regular_ring(top, radius, sides)
+    let points: Vec<Point3> = []
+    for i in 0..sides {
+        let j = (i + 1) % sides
+        section_ring_edge(mut points, lower[i], lower[j], plane)
+        section_ring_edge(mut points, lower[i], if pointed { top } else { upper[i] }, plane)
+        if !pointed { section_ring_edge(mut points, upper[i], upper[j], plane) }
+    }
+    let hull = planar_hull(mut points, plane.normal)
+    let count = hull.len()
+    if count == 0 { return empty_section() }
+    let detail = "The edge intersections give $count boundary vertices after taking the planar convex hull."
+    let kind = if count == 1 { "Point" } else if count == 2 { "Segment" } else { "Polygon" }
+    section_profile(kind, detail, move hull)
+}
+
+priv fn build_section(solid: SectionSolid, plane: Plane3) -> SectionProfile needs { Tolerance, Construction } fails { GeomError } {
+    match solid {
+        .Cone { base_center, radius, apex } => {
+            validate_axial_solid(base_center, apex, radius, "apex")?
+            emit_axial_wire(base_center, apex, radius, 0, true, "given")
+            axial_circular_section(CircularCut { base: base_center, top: apex, radius, plane, cone: true })
+        },
+        .Cylinder { base_center, radius, axis_top } => {
+            validate_axial_solid(base_center, axis_top, radius, "top")?
+            emit_axial_wire(base_center, axis_top, radius, 0, false, "given")
+            axial_circular_section(CircularCut { base: base_center, top: axis_top, radius, plane, cone: false })
+        },
+        .Sphere { center, radius } => {
+            validate_finite_point(center, "center")?
+            validate_radius(radius)?
+            emit_sphere_wire(center, radius, "given")
+            sphere_section(center, radius, plane)
+        },
+        .Pyramid { base_center, radius, sides, apex } => {
+            validate_sides(sides)?
+            validate_axial_solid(base_center, apex, radius, "apex")?
+            emit_axial_wire(base_center, apex, radius, sides, true, "given")
+            polyhedral_section(base_center, apex, radius, sides, true, plane)
+        },
+        .Prism { base_center, radius, sides, axis_top } => {
+            validate_sides(sides)?
+            validate_axial_solid(base_center, axis_top, radius, "top")?
+            emit_axial_wire(base_center, axis_top, radius, sides, false, "given")
+            polyhedral_section(base_center, axis_top, radius, sides, false, plane)
+        }
+    }
+}
+
+priv fn emit_section_profile(profile: SectionProfile) -> () needs { Construction } {
+    let points = profile.points
+    if points.len() == 1 {
+        emit_three_view_point("section.point", "section", "S", .SectionCurve, points[0], 5.5)
+    } else if points.len() > 2 {
+        emit_filled_outline("section.plan", "section", .SectionCurve, points, .FoldingHorizontal, 0, 0.075)
+        emit_filled_outline("section.elevation", "section", .SectionCurve, points, .FixedFrontal, 0, 0.075)
+        emit_filled_outline("section.spatial", "section", .SectionCurve, points, .EmergingSpatial, 1, 0.075)
+    } else if points.len() == 2 {
+        emit_three_view_segment("section", "section", .SectionCurve, points[0], points[1], .Solid)
+    }
+    for i in 0..profile.cap_chords.len() {
+        let chord = profile.cap_chords[i]
+        let id = "section.chord.${i}"
+        emit_three_view_segment(id, "section", .SectionCurve, chord.a, chord.b, .Solid)
+        measure(id, "section", "Cap chord ${i + 1}", point_dist(chord.a, chord.b), "")
+    }
+    measure("section.vertices", "section", "Boundary vertex count", points.len().to_f64(), "")
+}
+
+pub fn solve_surface_section(solid: SectionSolid, plane_input: PlaneInput, axis: RabattementAxis, side: RabattementSide, extent: f64, mode: VisibilityMode) -> () needs { Tolerance, Construction } fails { GeomError } {
+    let plane = Plane3.from_input(plane_input)?
+    scene_step("given", 1, .Given, "Solid and cutting plane α", "α is ${format_plane(plane)}.")
+    emit_plane_traces_and_handles("plane", "α", plane_input, plane, extent, "given")
+    let profile = build_section(solid, plane)?
+    let kind = profile.kind
+    scene_step("section", 2, .Intersect, "Section boundary", "$kind. ${profile.detail} Cap chords drawn: ${profile.cap_chords.len()}.")
+    emit_section_profile(profile)
+
+    if rabattement_setup(plane, axis, side) is .Some(setup) {
+        let angle = degrees(setup.angle)
+        scene_step("rotation", 3, .Rotate, "Rabattement of the section", "The hinge passes through ${format_point(setup.hinge.origin)}. Rotate by ${clean_number(angle)}°.")
+        measure("section.rotation", "rotation", "Rabattement angle", angle, "deg")
+        emit_monge_line_clipped("hinge", "rotation", setup.hinge, extent, mode, .Trace, 2.5)
+        let _ = emit_rabattement_curve("section", profile.points, profile.points.len() > 2, setup, "rotation", "result")
+    } else {
+        let trace = if axis == .HorizontalTrace { "α₁" } else { "α₂" }
+        Construction.emit_warning(move "$trace has no finite hinge for rabattement.")
+        scene_step("rotation", 3, .Rotate, "Rabattement hinge", "$trace has no finite hinge.")
+    }
+
+    let detail = "$kind. ${profile.detail}"
+    if profile.points.len() > 2 {
+        let (perimeter, area) = polygon_metrics(profile.points)
+        let approximation = if solid is .Pyramid { .. } || solid is .Prism { .. } || kind == "TwoGenerators" { "" } else { "Sampled " }
+        let exact_sphere = solid is .Sphere { .. }
+        let radius = if solid is .Sphere { center, radius } {
+            if sphere_slice(center, radius, plane) is .Some(slice) { slice.radius } else { 0.0 }
+        } else { 0.0 }
+        let measured_perimeter = if exact_sphere { FULL_TURN * radius } else { perimeter }
+        let measured_area = if exact_sphere { std.f64.PI * radius * radius } else { area }
+        let prefix = if exact_sphere { "" } else { approximation }
+        measure("section.perimeter", "result", "${prefix}Perimeter", measured_perimeter, "")
+        measure("section.area", "result", "${prefix}Area", measured_area, "units²")
+        detail.push(" ${prefix}perimeter ${clean_number(measured_perimeter)}, area ${clean_number(measured_area)} units².")
+    } else if profile.points.len() == 2 {
+        let length = point_dist(profile.points[0], profile.points[1])
+        measure("section.length", "result", "Section length", length, "")
+        detail.push(" Length ${clean_number(length)}.")
+    } else if profile.points.len() == 1 {
+        measure_coordinates("section.point", "result", "Section point", profile.points[0])
+        detail.push(" Point ${format_point(profile.points[0])}.")
+    }
+    scene_step("result", 4, .Result, "True section dimensions", detail)
+    Construction.set_status_summary(move detail)
+}
